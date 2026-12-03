@@ -40,6 +40,12 @@ export async function storedTransfers(page) {
     finally { key.fill(0); }
 }
 
+export async function storedSwaps(page) {
+    const { key, data } = await openVault(page);
+    try { return Object.keys(data.swapOperation ?? {}); }
+    finally { key.fill(0); }
+}
+
 /** Adds top-level entries to the stored vault, as a session of this wallet would have saved them. Lock the wallet first. */
 export async function addToVault(page, entries) {
     const { header, key, data } = await openVault(page);
@@ -103,7 +109,8 @@ export async function mockNetworks(context, page) {
         if (url.hostname === '127.0.0.1') return route.continue();
         if (url.hostname === 'bsc-dataseed1.binance.org') {
             const request = route.request().postDataJSON();
-            state.methods.push(request.method);
+            // Signing reads the pending nonce; checking whether a saved transaction was superseded reads the finalized one.
+            state.methods.push(request.method === 'eth_getTransactionCount' && request.params[1] === 'finalized' ? 'eth_getTransactionCount:finalized' : request.method);
             let result;
             switch (request.method) {
                 case 'eth_chainId': result = '0x38'; break;

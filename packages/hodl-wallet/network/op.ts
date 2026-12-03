@@ -11,6 +11,7 @@ const optimism = {
     explorer: 'https://optimistic.etherscan.io/tx/',
     url: 'https://mainnet.optimism.io',
     nativeToken: 'ETH',
+    l1FeeOracle: '0x420000000000000000000000000000000000000F',
     history: {
         blockRange: 10_000,
         lookbackBlocks: 100_000,

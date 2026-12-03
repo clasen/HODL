@@ -1,4 +1,8 @@
 export const walletConfig = {
+    evm: {
+        /** Headroom over the quoted L1 data fee on OP Stack networks, which follows the L1 price until the transaction is included. */
+        l1FeeMarginPercent: 50
+    },
     history: {
         recentTransfers: 10,
         /** Transfers kept per address and network once scans have found more. */

@@ -5,8 +5,12 @@ import {
     getAddress,
     http,
     keccak256,
+    parseAbi,
     parseAbiItem,
     parseEther,
+    parseTransaction,
+    recoverTransactionAddress,
+    serializeTransaction,
     toHex,
     TransactionNotFoundError,
     TransactionReceiptNotFoundError,
@@ -14,6 +18,7 @@ import {
     type EstimateGasParameters,
     type Hex,
     type PublicClient,
+    type TransactionSerialized,
     type TransactionSerializableLegacy
 } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
@@ -39,6 +44,7 @@ import type {
 } from '../types.js';
 
 const TRANSFER_EVENT = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
+const GAS_PRICE_ORACLE_ABI = parseAbi(['function getL1Fee(bytes) view returns (uint256)']);
 
 export default class Web3Network extends BaseNetwork {
     private client: PublicClient;
@@ -306,9 +312,14 @@ export default class Web3Network extends BaseNetwork {
         const gas = options.gasLimit !== undefined
             ? BigInt(options.gasLimit)
             : await this.client.estimateGas({ account: sender, ...transaction });
-        const feeBaseUnits = gas * gasPrice;
         const nativeBalance = await this.getAssetBalance(from, this.config.nativeToken);
-        if (maximum && symbol === this.config.nativeToken) {
+        const maximumNative = maximum && symbol === this.config.nativeToken;
+        // A maximum transfer is priced sending the whole balance, which serializes no shorter than the amount it ends up sending.
+        const feeBaseUnits = gas * gasPrice + await this.l1Fee({
+            ...transaction, ...(maximumNative ? { value: BigInt(nativeBalance.baseUnits) } : {}),
+            nonce, gas, gasPrice, chainId: configuredChainId, type: 'legacy'
+        });
+        if (maximumNative) {
             amountBaseUnits = BigInt(nativeBalance.baseUnits) - feeBaseUnits;
             if (amountBaseUnits <= 0n) throw new Error(`Insufficient ${symbol} balance for fee.`);
             transaction.value = amountBaseUnits;
@@ -333,6 +344,16 @@ export default class Web3Network extends BaseNetwork {
                     baseUnits: feeBaseUnits.toString(), decimals: 18, estimated: true }
             }
         };
+    }
+
+    /** What the sender pays to publish the transaction on L1, with headroom for the L1 price to rise before it is included. */
+    private async l1Fee(transaction: TransactionSerializableLegacy): Promise<bigint> {
+        if (this.config.l1FeeOracle === undefined) return 0n;
+        const fee = await this.client.readContract({
+            address: this.address(this.config.l1FeeOracle), abi: GAS_PRICE_ORACLE_ABI, functionName: 'getL1Fee',
+            args: [serializeTransaction(transaction)]
+        });
+        return fee * BigInt(100 + walletConfig.evm.l1FeeMarginPercent) / 100n;
     }
 
     async estimateTransfer(from: string, to: string, amount: string, asset: string, options: TransferOptions = {}): Promise<TransferEstimate> {
@@ -361,6 +382,14 @@ export default class Web3Network extends BaseNetwork {
             state: transaction ? 'submitted' : 'not_found',
             transactionHash
         };
+    }
+
+    async superseded(rawTransaction: string): Promise<boolean> {
+        const serializedTransaction = rawTransaction as TransactionSerialized;
+        const { nonce } = parseTransaction(serializedTransaction);
+        if (nonce === undefined) throw new Error('Signed transaction has no nonce.');
+        const sender = await recoverTransactionAddress({ serializedTransaction });
+        return await this.client.getTransactionCount({ address: sender, blockTag: 'finalized' }) > nonce;
     }
 
     validatePrivateKey(privateKey: string): boolean {

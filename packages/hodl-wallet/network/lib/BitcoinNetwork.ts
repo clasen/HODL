@@ -22,6 +22,7 @@ import type {
 
 const bip32 = BIP32Factory(ecc);
 const ECPair = ECPairFactory(ecc);
+bitcoin.initEccLib(ecc);
 
 type BitcoinUtxo = { txid: string; vout: number; value: number };
 type BitcoinBroadcastResult = { transactionHash: string };
@@ -139,6 +140,8 @@ export default class BitcoinNetwork extends BaseNetwork {
                 throw new Error('Bitcoin fee rate must be configured as a positive integer.');
             }
 
+            const destinationScript = bitcoin.address.toOutputScript(to, this.network);
+            const withChange = [destinationScript, bitcoin.address.toOutputScript(from, this.network)];
             const psbt = new bitcoin.Psbt({ network: this.network });
             psbt.setVersion(2);
             psbt.setLocktime(0);
@@ -157,13 +160,13 @@ export default class BitcoinNetwork extends BaseNetwork {
 
                 totalInputValue += utxo.value;
 
-                const estimatedFee = this.estimateTxSize(psbt.inputCount, 2) * feeRate;
+                const estimatedFee = this.estimateTxSize(psbt.inputCount, withChange) * feeRate;
                 if (!maximum && totalInputValue >= satoshis + estimatedFee) {
                     break;
                 }
             }
 
-            const singleOutputFee = this.estimateTxSize(psbt.inputCount, 1) * feeRate;
+            const singleOutputFee = this.estimateTxSize(psbt.inputCount, [destinationScript]) * feeRate;
             if (maximum) {
                 satoshis = totalInputValue - singleOutputFee;
                 if (!Number.isSafeInteger(satoshis) || satoshis <= 546) {
@@ -172,7 +175,7 @@ export default class BitcoinNetwork extends BaseNetwork {
                 amountBaseUnits = BigInt(satoshis);
             }
             // Dust change is left to the fee, so it needs no output and no fee for one.
-            const changeValue = totalInputValue - satoshis - this.estimateTxSize(psbt.inputCount, 2) * feeRate;
+            const changeValue = totalInputValue - satoshis - this.estimateTxSize(psbt.inputCount, withChange) * feeRate;
             if (totalInputValue < satoshis + singleOutputFee) {
                 throw new Error('Insufficient balance for the transaction including fees.');
             }
@@ -256,8 +259,9 @@ export default class BitcoinNetwork extends BaseNetwork {
         }
     }
 
-    estimateTxSize(numInputs: number, numOutputs: number): number {
-        return numInputs * 68 + numOutputs * 31 + 10;
+    /** Each output is its 8-byte value, a 1-byte script length and the script. */
+    estimateTxSize(numInputs: number, outputScripts: Uint8Array[]): number {
+        return numInputs * 68 + outputScripts.reduce((size, script) => size + 9 + script.length, 0) + 10;
     }
 
     createAccountDetails(keyPair: BitcoinKeyPair): WalletAccount {

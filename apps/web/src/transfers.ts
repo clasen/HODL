@@ -1,4 +1,4 @@
-import { AgentError, NetworkRegistry, TransferService, clearSensitiveData, normalizeDecimal,
+import { AgentError, NetworkRegistry, REPLACED_MESSAGE, TransferService, clearSensitiveData, normalizeDecimal,
     type TransferEstimate, type TransferResult, type WalletAccount } from 'hodl-wallet/browser';
 import { webConfig } from '../config.mjs';
 import { BrowserVault } from './vault.js';
@@ -25,6 +25,7 @@ function transferError(error: unknown): Error {
     if (/insufficient/i.test(message)) return new VaultError('Insufficient funds for the amount and network fee.');
     if (code === 'BROADCAST_UNKNOWN') return new VaultError('The broadcast outcome is unknown. Check local activity before attempting another payment.');
     if (code === 'TRANSFER_FAILED' && message === 'The transaction was mined but reverted.') return new VaultError('The transaction was confirmed but reverted.');
+    if (code === 'TRANSFER_FAILED' && message === REPLACED_MESSAGE) return new VaultError(REPLACED_MESSAGE);
     if (error instanceof TypeError) return new VaultError('Enter a positive decimal amount with the correct number of decimal places.');
     return new VaultError('The network could not complete this request. Refresh local activity before trying again.');
 }
@@ -50,6 +51,8 @@ export class BrowserTransfers {
         const network = new plugin.NetworkClass(plugin);
         const status = network.getTransactionStatus.bind(network);
         network.getTransactionStatus = hash => networkRequest(() => status(hash), scope.check);
+        const superseded = network.superseded?.bind(network);
+        if (superseded) network.superseded = raw => networkRequest(() => superseded(raw), scope.check);
         return { plugin, network, service: new TransferService(scope.store, plugin, network) };
     }
 

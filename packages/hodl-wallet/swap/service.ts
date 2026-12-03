@@ -48,6 +48,8 @@ export async function assertNoActiveSwap(db: WalletStore, network?: string): Pro
     } finally { operations.forEach(([, operation]) => clearSensitiveData(operation)); }
 }
 
+const NO_DEPOSIT_SENT = 'No deposit was sent. Obtain a new quote; any paid network fees are not refundable.';
+
 export class SwapService {
     readonly route: SwapRoute;
     private readonly prices: () => Promise<SwapPrices>;
@@ -236,7 +238,7 @@ export class SwapService {
         } catch (error) {
             operation.updateError = safeMessage(error);
             if (!operation.steps.some(step => step.kind === 'deposit' && step.broadcastAttempted)) {
-                this.transition(operation, 'failed', 'No deposit was sent. Obtain a new quote; any paid network fees are not refundable.');
+                this.transition(operation, 'failed', NO_DEPOSIT_SENT);
             }
             await this.save(operation);
             return this.view(operation);
@@ -258,6 +260,12 @@ export class SwapService {
     }
 
     private async refresh(operation: SwapOperation): Promise<void> {
+        // Tracking never funds a swap, so one whose quote lapsed before its deposit went out can only fail.
+        if (this.quoteExpired(operation.quote) && !operation.steps.some(step => step.kind === 'deposit' && step.broadcastAttempted)) {
+            this.transition(operation, 'failed', NO_DEPOSIT_SENT);
+            await this.save(operation);
+            return;
+        }
         const route = swapRoute(operation.quote.routeId);
         const chain = this.chain(route.id);
         try {
@@ -383,8 +391,12 @@ export class SwapService {
         }
     }
 
+    private quoteExpired(quote: SwapQuote): boolean {
+        return quote.expiresAt <= Date.now() + config.fundingMarginMs;
+    }
+
     private assertFresh(quote: SwapQuote): void {
-        if (quote.expiresAt <= Date.now() + config.fundingMarginMs) throw new AgentError('SWAP_QUOTE_EXPIRED', 'Quote expired. Obtain and confirm a new quote.', 3);
+        if (this.quoteExpired(quote)) throw new AgentError('SWAP_QUOTE_EXPIRED', 'Quote expired. Obtain and confirm a new quote.', 3);
     }
 
     private async assertNoPendingSend(route: SwapRoute): Promise<void> {

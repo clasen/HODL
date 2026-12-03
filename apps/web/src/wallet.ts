@@ -1,6 +1,6 @@
-import { NetworkRegistry, SwapService, clearSensitiveData, walletConfig, isNetworkUsageEntry, isRecordedTransfer, isTransferSnapshot, networkStorageName, recordNetworkUse, recordedTransferKeys,
+import { NetworkRegistry, SwapService, clearSensitiveData, terminalSwapStates, walletConfig, isNetworkUsageEntry, isRecordedTransfer, isTransferSnapshot, networkStorageName, recordNetworkUse, recordedTransferKeys,
     rescanTransfers, type AccountDetails, type Contact, type ChainTransfer, type NetworkUsage, type RecordedTransfer, type TransferSnapshot, type WalletAccount,
-    type AssetBalance, type SwapRouteId } from 'hodl-wallet/browser';
+    type AssetBalance, type SwapRouteId, type SwapState } from 'hodl-wallet/browser';
 import { webConfig } from '../config.mjs';
 import { openHodlFile, sealHodlFile, type HodlFile } from './hodl-file.js';
 import { BrowserVault, type VaultData } from './vault.js';
@@ -205,12 +205,16 @@ export class BrowserWallet {
         return { ...(Object.keys(transactions).length ? { transactions } : {}), ...(Object.keys(sendRequest).length ? { sendRequest } : {}) };
     }
 
-    /** Saved transfers still waiting for the user's decision belong to the open wallet; replacing it would drop them. */
+    /** Saved transfers still waiting for the user's decision and unfinished swaps belong to the open wallet; replacing it would drop them. */
     private async assertReplaceable(): Promise<void> {
         for (const network of (await this.snapshot()).networks) {
             if ((await this.transfers.unresolved(network.id)).length) {
                 throw new VaultError('Resolve the saved transfers in local activity before replacing this wallet.');
             }
+        }
+        const swaps = await this.vault.get('swapOperation');
+        if (record(swaps) && Object.values(swaps).some(swap => record(swap) && !terminalSwapStates.includes(swap.state as SwapState))) {
+            throw new VaultError('Finish the swap in Swap > Track Swaps before replacing this wallet.');
         }
     }
 

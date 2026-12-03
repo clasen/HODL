@@ -302,6 +302,27 @@ test('THORChain approvals use one accepted budget and status does not fund the n
     } finally { await f.close(); }
 });
 
+test('a swap whose quote lapses before its deposit fails on tracking and stops blocking sends', async () => {
+    const f = await fixture('thorchain');
+    try {
+        f.chain.approval = 0n;
+        const quoteId = (await f.service.quote('100')).quotes[0].quoteId;
+        const started = await f.service.execute(quoteId, 'lapsed');
+        assert.equal(started.transactions[0].kind, 'approve');
+        f.chain.confirm(started.transactions[0].hash);
+        f.chain.approval = 100n * 10n ** 18n;
+        assert.equal((await f.service.status('lapsed')).state, 'preparing');
+        await assert.rejects(assertNoActiveSwap(f.db, 'bsc'), /existing swap/);
+        const stored = await f.db.get('swapOperation', 'lapsed') as SwapOperation;
+        stored.quote.expiresAt = Date.now() - 1;
+        await f.db.set('swapOperation', stored.id, stored);
+        assert.equal((await f.service.status('lapsed')).state, 'failed');
+        assert.equal(f.chain.signs, 1);
+        assert.equal(f.chain.broadcasts.length, 1);
+        await assertNoActiveSwap(f.db, 'bsc');
+    } finally { await f.close(); }
+});
+
 test('active swaps block BSC sends and unresolved BSC sends block swaps', async () => {
     const f = await fixture();
     try {

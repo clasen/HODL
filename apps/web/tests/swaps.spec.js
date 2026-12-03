@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { SwapService, swapConfig } from 'hodl-wallet/browser/index.js';
-import { mockNetworks, importFixture, addToVault, reviewTransfer, sendTransfer, EVM_FROM, BTC_FROM } from './transfer-fixture.js';
-import { MAIN, answer, choose, lock, prompt, ready, shown, switchNetwork, unlock } from './terminal.js';
+import { mockNetworks, importFixture, addToVault, reviewTransfer, sendTransfer, storedSwaps, EVM_FROM, BTC_FROM, PHRASE } from './transfer-fixture.js';
+import { MAIN, answer, choose, confirm, lock, prompt, ready, shown, switchNetwork, unlock } from './terminal.js';
 
 const SWAP = 'Swap:';
 const AMOUNT = 'USDT (BSC) to exchange (max, empty to cancel):';
@@ -134,4 +134,23 @@ test('a transfer blocked by an unfinished swap names that swap and sends nothing
     await shown(page, 'Blocking swap: web-follow');
     await shown(page, 'Open Swap > Track Swaps');
     expect(state.hashes).toEqual([]);
+});
+
+test('an unfinished swap blocks replacing the wallet and stays recorded', async ({ page, context }) => {
+    await mockNetworks(context, page);
+    await importFixture(page);
+    await ready(page);
+    await lock(page);
+    await expect(prompt(page, 'Password:')).toBeVisible();
+    await addToVault(page, await pendingSwap());
+    await page.reload();
+    await unlock(page);
+    await ready(page);
+    await choose(page, MAIN, 'Account Settings');
+    await choose(page, 'Select an account option:', 'Import Options');
+    await choose(page, 'Select an import option:', 'Import Mnemonic (12 or 24 words)');
+    await confirm(page, 'overwrite the existing account');
+    await answer(page, 'Enter your mnemonic phrase', PHRASE);
+    await shown(page, 'Finish the swap in Swap > Track Swaps before replacing this wallet.');
+    expect(await storedSwaps(page)).toEqual(['web-follow']);
 });

@@ -2,9 +2,10 @@ export { formatUnits, normalizeDecimal, parseDecimalToUnits } from './amounts.js
 export { NetworkRegistry, ACTIVE_NETWORKS, networkStorageName, byRecentUse, isNetworkUsageEntry, recordNetworkUse } from './network-registry.js';
 export { default as Web3Network } from './network/lib/Web3Network.js';
 export { default as BitcoinNetwork, signBitcoinTransaction } from './network/lib/BitcoinNetwork.js';
-export { TransferService } from './transfer-service.js';
+export { TransferService, REPLACED_MESSAGE } from './transfer-service.js';
 export { SwapService } from './swap/service.js';
 export { swapConfig } from './swap/config.js';
+export { terminalSwapStates } from './swap/types.js';
 export { routeForNetwork } from './swap/routes.js';
 export { clearSensitiveData } from './sensitive-data.js';
 export { walletConfig } from './config.js';

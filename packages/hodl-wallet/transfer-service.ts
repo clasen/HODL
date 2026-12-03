@@ -7,6 +7,7 @@ import { assertNoActiveSwap } from './swap/service.js';
 import type { BaseNetworkContract, NetworkPlugin, PreparedTransfer, TransactionStatus, WalletAccount } from './network/types.js';
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const REPLACED_MESSAGE = 'Another transaction with the same nonce was confirmed, so this one will never be sent.';
 
 type StoredSendRequest = PreparedTransfer & {
     fingerprint: string;
@@ -14,7 +15,12 @@ type StoredSendRequest = PreparedTransfer & {
     network: string;
     createdAt: string;
     updatedAt: string;
+    /** Failed because another transaction used its nonce, rather than reverting. */
+    replaced?: true;
 };
+
+/** What the network reports of a saved transaction, or that it can never be mined because its nonce was used. */
+type Observed = TransactionStatus['state'] | 'replaced';
 
 type TransferRequest = {
     wallet: string;
@@ -58,14 +64,9 @@ export class TransferService {
         }
         try {
             if (stored.state !== 'confirmed' && stored.state !== 'failed') {
-                const observed = await this.transactionStatus(stored, requestId);
-                const state = observed.state === 'not_found'
-                    ? stored.state === 'prepared' ? 'prepared' : 'broadcast_unknown'
-                    : observed.state;
-                if (state !== stored.state) {
-                    stored.state = state;
-                    await this.save(stored, requestId);
-                }
+                const previous = stored.state;
+                stored.state = this.settle(stored, await this.transactionStatus(stored, requestId), previous === 'prepared' ? 'prepared' : 'broadcast_unknown');
+                if (stored.state !== previous) await this.save(stored, requestId);
             }
             return this.publicTransfer(stored, stored.state, requestId);
         } finally { clearSensitiveData(stored); }
@@ -114,8 +115,8 @@ export class TransferService {
                 if (stored.state === 'confirmed') return this.publicTransfer(stored, stored.state, requestId);
                 if (stored.state !== 'prepared') {
                     const status = await this.transactionStatus(stored, requestId);
-                    if (status.state !== 'not_found') {
-                        stored.state = status.state;
+                    if (status !== 'not_found') {
+                        stored.state = this.settle(stored, status, stored.state);
                         await this.save(stored, requestId);
                         if (stored.state === 'failed') throw this.failed(stored, requestId);
                         return this.publicTransfer(stored, stored.state, requestId);
@@ -143,17 +144,14 @@ export class TransferService {
 
             stored.state = 'broadcasting';
             await this.save(stored, requestId);
-            let status: StoredSendRequest['state'];
             try {
                 await this.network.sendSignedTransaction(stored.rawTransaction);
-                status = this.plugin.family === 'bitcoin' ? 'submitted' : 'confirmed';
+                stored.state = this.plugin.family === 'bitcoin' ? 'submitted' : 'confirmed';
             } catch {
-                try {
-                    const observed = await this.network.getTransactionStatus(stored.transactionHash);
-                    status = observed.state === 'not_found' ? 'broadcast_unknown' : observed.state;
-                } catch { status = 'broadcast_unknown'; }
+                try { stored.state = this.settle(stored, await this.observe(stored), 'broadcast_unknown'); }
+                catch { stored.state = 'broadcast_unknown'; }
             }
-            stored.state = status;
+            const status = stored.state;
             await this.save(stored, requestId);
             if (status === 'failed') throw this.failed(stored, requestId);
             if (status === 'broadcast_unknown') {
@@ -174,12 +172,29 @@ export class TransferService {
     }
 
     private failed(stored: StoredSendRequest, requestId: string): AgentError {
-        return new AgentError('TRANSFER_FAILED', 'The transaction was mined but reverted.', 5,
+        return new AgentError('TRANSFER_FAILED', stored.replaced ? REPLACED_MESSAGE : 'The transaction was mined but reverted.', 5,
             { transactionHash: stored.transactionHash, requestId });
     }
 
-    private async transactionStatus(stored: StoredSendRequest, requestId: string): Promise<TransactionStatus> {
-        try { return await this.network.getTransactionStatus(stored.transactionHash); }
+    /** The state for what was observed; `unseen` is kept while the network does not report the transaction. */
+    private settle(stored: StoredSendRequest, observed: Observed, unseen: StoredSendRequest['state']): StoredSendRequest['state'] {
+        if (observed === 'replaced') stored.replaced = true;
+        return observed === 'not_found' ? unseen : observed === 'replaced' ? 'failed' : observed;
+    }
+
+    /**
+     * A transaction the network no longer reports, whose nonce a finalized transaction already used, can never be mined,
+     * so giving up on it cannot pay twice. Its own hash is read again in case that transaction was this one.
+     */
+    private async observe(stored: StoredSendRequest): Promise<Observed> {
+        const { state } = await this.network.getTransactionStatus(stored.transactionHash);
+        if (state !== 'not_found' || !this.network.superseded || !await this.network.superseded(stored.rawTransaction)) return state;
+        const again = (await this.network.getTransactionStatus(stored.transactionHash)).state;
+        return again === 'not_found' ? 'replaced' : again;
+    }
+
+    private async transactionStatus(stored: StoredSendRequest, requestId: string): Promise<Observed> {
+        try { return await this.observe(stored); }
         catch {
             throw new AgentError('NETWORK_ERROR', 'Unable to update the saved transaction status. Retry with the same request ID.', 4,
                 { transactionHash: stored.transactionHash, requestId });

@@ -27,6 +27,8 @@ export type NetworkConfig = {
     network?: string;
     feeRate?: number;
     history?: TransferHistoryConfig;
+    /** OP Stack GasPriceOracle: the sender also pays what it quotes to publish the transaction on L1. */
+    l1FeeOracle?: string;
 };
 
 export type NetworkConstructor = new (config: NetworkConfig) => BaseNetworkContract;
@@ -158,6 +160,8 @@ export interface BaseNetworkContract {
         options?: TransferOptions
     ): Promise<PreparedTransfer>;
     getTransactionStatus(transactionHash: string): Promise<TransactionStatus>;
+    /** Optional. Whether a finalized transaction from the same sender already used this one's nonce, so it can never be mined. */
+    superseded?(rawTransaction: string): Promise<boolean>;
     /**
      * Optional. The address's transfers in and out, newest first: without a cursor the latest ones, stopping once
      * `limit` are found; with the cursor of an earlier scan, all of those since that scan.

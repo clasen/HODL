@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import Persist from '../persist.js';
 import { readStoredProfile } from './stored-profile.js';
-import { TransferService } from '../transfer-service.js';
+import { REPLACED_MESSAGE, TransferService } from '../transfer-service.js';
 import { WalletService } from '../wallet-service.js';
 import { NetworkRegistry } from '../network-registry.js';
 import * as bitcoin from 'bitcoinjs-lib';
@@ -25,7 +25,7 @@ async function fixture(family: 'bitcoin' | 'evm' = 'bitcoin') {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hodl-transfer-'));
     const state = {
         signs: 0, broadcasts: [] as string[], failBroadcast: false, failStatus: false,
-        status: 'not_found' as TransactionStatus['state']
+        status: 'not_found' as TransactionStatus['state'], statuses: [] as TransactionStatus['state'][], superseded: false
     };
     class FakeNetwork extends BitcoinNetwork {
         async prepareTransfer(from: WalletAccount, to: string, amount: string, asset: string): Promise<PreparedTransfer> {
@@ -47,8 +47,9 @@ async function fixture(family: 'bitcoin' | 'evm' = 'bitcoin') {
         }
         async getTransactionStatus(transactionHash: string): Promise<TransactionStatus> {
             if (state.failStatus) throw new Error('RPC unavailable');
-            return { state: state.status, transactionHash };
+            return { state: state.statuses.shift() ?? state.status, transactionHash };
         }
+        async superseded() { return state.superseded; }
     }
     const plugin: NetworkPlugin = { ...btc, id: family === 'evm' ? 'bsc' : 'btc', family, NetworkClass: FakeNetwork };
     let db = new Persist({ path: directory, encryptionKey: 'fixture-password' });
@@ -415,6 +416,82 @@ test('EVM max reserves gas for native funds and sends the full token balance', a
     await assert.rejects(network.prepareTransfer(from, from.address, 'max', 'USDT'), /Insufficient/);
 });
 
+test('Optimism fees include the L1 data fee with headroom, priced at the whole balance for max', async () => {
+    const { parseTransaction } = await import('viem');
+    const { default: op } = await import('../network/op.js');
+    const { walletConfig } = await import('../config.js');
+    const network = new Web3Network(op);
+    const native = 10n ** 15n;
+    const client = (network as any).client;
+    client.getChainId = async () => 10;
+    client.getTransactionCount = async () => 0;
+    client.estimateGas = async () => 21000n;
+    const priced: any[] = [];
+    client.readContract = async (call: any) => { priced.push(call); return 1000n; };
+    network.getGasPrice = async () => 2n;
+    network.getAssetBalance = async (_address, asset) => ({ asset, decimals: 18, baseUnits: String(asset === 'ETH' ? native : 5n), amount: 'unused' });
+    const l1 = 1000n * BigInt(100 + walletConfig.evm.l1FeeMarginPercent) / 100n;
+    const from = { address: '0x1111111111111111111111111111111111111111', privateKey: `0x${'1'.repeat(64)}` };
+    const result = await network.prepareTransfer(from, from.address, 'max', 'ETH');
+    assert.equal(BigInt(result.fee.baseUnits), 21000n * 2n + l1);
+    const signed: any = parseTransaction(result.rawTransaction as `0x${string}`);
+    assert.equal(signed.value + BigInt(result.fee.baseUnits), native);
+    assert.equal(priced[0].address, '0x420000000000000000000000000000000000000F');
+    assert.equal(parseTransaction(priced[0].args[0]).value, native);
+    const token = await network.estimateTransfer(from.address, from.address, '0.000000000000000001', 'USDT');
+    assert.equal(BigInt(token.fee.baseUnits), 21000n * 2n + l1);
+});
+
+test('an EVM transaction is superseded only once a finalized transaction used its nonce', async () => {
+    const { privateKeyToAccount } = await import('viem/accounts');
+    const { default: bsc } = await import('../network/bsc.js');
+    const network = new Web3Network(bsc);
+    const privateKey = `0x${'1'.repeat(64)}` as const;
+    const sender = privateKeyToAccount(privateKey).address;
+    let finalized = 3;
+    const client = (network as any).client;
+    client.getChainId = async () => 56;
+    client.estimateGas = async () => 21000n;
+    client.getTransactionCount = async ({ address, blockTag }: { address: string; blockTag: string }) => {
+        if (blockTag === 'pending') return 3;
+        assert.equal(blockTag, 'finalized');
+        assert.equal(address, sender);
+        return finalized;
+    };
+    network.getGasPrice = async () => 2n;
+    network.getAssetBalance = async (_address, asset) => ({ asset, decimals: 18, baseUnits: '1000000000000000000', amount: '1' });
+    const { rawTransaction } = await network.prepareTransfer({ address: sender, privateKey }, sender, '0.1', 'BNB');
+    assert.equal(await network.superseded(rawTransaction), false);
+    finalized = 4;
+    assert.equal(await network.superseded(rawTransaction), true);
+});
+
+test('a transfer whose nonce a finalized transaction used fails and stops blocking the network', async () => {
+    const f = await fixture('evm');
+    try {
+        f.state.failBroadcast = true;
+        await assert.rejects(f.service().send(request), { code: 'BROADCAST_UNKNOWN' });
+        await assert.rejects(f.service().send({ ...request, requestId: 'next' }), { code: 'BROADCAST_UNKNOWN' });
+        f.state.superseded = true;
+        assert.equal((await f.service().track(request.requestId)).status, 'failed');
+        await assert.rejects(f.service().send(request), { code: 'TRANSFER_FAILED', message: REPLACED_MESSAGE });
+        f.state.failBroadcast = false;
+        assert.equal((await f.service().send({ ...request, requestId: 'next' })).status, 'confirmed');
+        assert.equal(f.state.broadcasts.length, 2);
+    } finally { await f.close(); }
+});
+
+test('a superseded nonce is not given up while the transaction itself turns up', async () => {
+    const f = await fixture('evm');
+    try {
+        f.state.failBroadcast = true;
+        await assert.rejects(f.service().send(request), { code: 'BROADCAST_UNKNOWN' });
+        f.state.superseded = true;
+        f.state.statuses = ['not_found', 'confirmed'];
+        assert.equal((await f.service().track(request.requestId)).status, 'confirmed');
+    } finally { await f.close(); }
+});
+
 test('Bitcoin max spends all inputs with one output and subtracts the fee', async () => {
     const bitcoin = await import('bitcoinjs-lib');
     const network = new BitcoinNetwork(btc);
@@ -431,7 +508,7 @@ test('Bitcoin max spends all inputs with one output and subtracts the fee', asyn
     const tx = bitcoin.Transaction.fromHex(result.rawTransaction);
     assert.equal(tx.ins.length, 2);
     assert.equal(tx.outs.length, 1);
-    assert.equal(tx.outs[0].value, BigInt(300000 - network.estimateTxSize(2, 1) * 2));
+    assert.equal(tx.outs[0].value, BigInt(300000 - network.estimateTxSize(2, [bitcoin.address.toOutputScript(FROM)]) * 2));
     assert.equal(BigInt(result.amountBaseUnits) + BigInt(result.fee.baseUnits), 300000n);
     const resolved = await network.prepareTransfer(from, FROM, result.amount, 'BTC', { feeRate: 2, maxFeeBaseUnits: result.fee.baseUnits });
     assert.equal(resolved.rawTransaction, result.rawTransaction);
@@ -515,6 +592,26 @@ test('Bitcoin estimation matches the signed transfer and enforces the fee cap be
     const { rawTransaction, transactionHash, ...actual } = await network.prepareTransfer(from, FROM, '0.0001', 'BTC', { feeRate: 2, maxFeeBaseUnits: quote.fee.baseUnits });
     assert.deepEqual(actual, quote);
     assert.equal(bitcoin.Transaction.fromHex(rawTransaction).getId(), transactionHash);
+});
+
+test('Bitcoin transfers accept a Taproot destination and pay its witness v1 script', async () => {
+    const taproot = 'bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr';
+    const network = new BitcoinNetwork(btc);
+    assert.equal(network.validateAddress(taproot), true);
+    const from = await network.createAccount();
+    const previous = new bitcoin.Transaction();
+    previous.addInput(Buffer.alloc(32, 1), 0);
+    previous.addOutput(bitcoin.address.toOutputScript(from.address), 100000n);
+    network.getUTXOs = async () => [{ txid: previous.getId(), vout: 0, value: 100000 }];
+    network.getTransaction = async () => previous.toHex();
+    const segwit = await network.estimateTransfer(from.address, FROM, '0.0001', 'BTC', { feeRate: 2 });
+    const quote = await network.estimateTransfer(from.address, taproot, '0.0001', 'BTC', { feeRate: 2 });
+    assert.equal(BigInt(quote.fee.baseUnits) - BigInt(segwit.fee.baseUnits), 12n * 2n);
+    const { rawTransaction } = await network.prepareTransfer(from, taproot, '0.0001', 'BTC', { feeRate: 2 });
+    const script = Buffer.from(bitcoin.Transaction.fromHex(rawTransaction).outs[0].script);
+    assert.equal(script.length, 34);
+    assert.equal(script.subarray(0, 2).toString('hex'), '5120');
+    assert.equal(bitcoin.address.fromOutputScript(script), taproot);
 });
 
 test('EVM status maps missing receipts and transactions without swallowing RPC failures', async () => {
