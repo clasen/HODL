@@ -11,7 +11,7 @@
   "dependencies": {
     "@noble/hashes": "1.4.0",
     "hodl-wallet": "workspace:*",
-    "viem": "2.57.7"
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",

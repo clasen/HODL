@@ -97,7 +97,7 @@
         "ecpair": "3.0.2",
         "inquirer": "14.2.3",
         "ora": "8.1.1",
-        "viem": "2.57.7"
+        "viem": "2.58.10"
     },
     "devDependencies": {
         "@types/node": "^24.12.4",

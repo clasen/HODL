@@ -142,8 +142,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/hodl-wallet
       viem:
-        specifier: 2.57.7
-        version: 2.57.7(typescript@5.9.2)
+        specifier: 2.58.10
+        version: 2.58.10(typescript@5.9.2)
     devDependencies:
       '@playwright/test':
         specifier: 1.63.0
@@ -188,8 +188,8 @@ importers:
         specifier: 8.1.1
         version: 8.1.1
       viem:
-        specifier: 2.57.7
-        version: 2.57.7(typescript@5.9.2)
+        specifier: 2.58.10
+        version: 2.58.10(typescript@5.9.2)
     devDependencies:
       '@types/node':
         specifier: ^24.12.4
@@ -773,8 +773,8 @@ packages:
     resolution: {integrity: sha512-YWielGi1XzG1UTvOaCFaNgEnuhZVMSHYkW/FQ7UX8O26PtlpdM84c0f7wLPlkvx2RfiQmnzd61d/MGxmpQeJPw==}
     engines: {node: '>=18'}
 
-  ox@0.14.56:
-    resolution: {integrity: sha512-Feinlj+deWEam6RIwurRE+eHZ2N3hoUb3AAjQ10BmxRCYIymfqNkv0eZ+4ln4GkgDmSGLD2rGtTMqsFYSVDC6w==}
+  ox@0.14.67:
+    resolution: {integrity: sha512-6v6UlwgsmiyTujZp0aVDuN8uIBAtl/QZadBADFRZ2zp1+CM9TqDzd+rPKJ5PYvWPlCvz8JvoO9dTr42+1PhBhA==}
     peerDependencies:
       typescript: '>=5.4.0'
     peerDependenciesMeta:
@@ -890,11 +890,14 @@ packages:
   varuint-bitcoin@2.0.1:
     resolution: {integrity: sha512-TTl5qSPJ3FzjuTHo0Ex9WUE3jTxnUsQHR38vIDhHApoVstzJK4gE20WqmTWOT5oo7ilvOSNejXt4CJrfDcqm5A==}
 
-  viem@2.57.7:
-    resolution: {integrity: sha512-x3UqqrcQuESaRVK6a0BvNmoNP0SVhu913uxEAxYLJx1lNYnj6ylTntfUdakCUKjk1+T+63gkdwFGJQ2O5C/nRw==}
+  viem@2.58.10:
+    resolution: {integrity: sha512-/jbUhu/aKTMT7E//ooGfW1UH2kcGgs42INvx1+HhsY4DHeGFiom/NU5rI/Fzl01GsMuLaMc/TflEX425AGxe4A==}
     peerDependencies:
+      mppx: '>=0.17.0'
       typescript: '>=5.0.4'
     peerDependenciesMeta:
+      mppx:
+        optional: true
       typescript:
         optional: true
 
@@ -944,8 +947,8 @@ packages:
   wif@5.0.0:
     resolution: {integrity: sha512-iFzrC/9ne740qFbNjTZ2FciSRJlHIXoxqk/Y5EnE08QOXu1WjJyCCswwDTYbohAOEnlCtLaAAQBhyaLRFh2hMA==}
 
-  ws@8.21.0:
-    resolution: {integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -1334,9 +1337,9 @@ snapshots:
 
   is-unicode-supported@2.1.0: {}
 
-  isows@1.0.7(ws@8.21.0):
+  isows@1.0.7(ws@8.23.1):
     dependencies:
-      ws: 8.21.0
+      ws: 8.23.1
 
   lightningcss-android-arm64@1.33.0:
     optional: true
@@ -1416,7 +1419,7 @@ snapshots:
       string-width: 7.2.0
       strip-ansi: 7.1.0
 
-  ox@0.14.56(typescript@5.9.2):
+  ox@0.14.67(typescript@5.9.2):
     dependencies:
       '@adraffy/ens-normalize': 1.11.1
       '@noble/ciphers': 1.3.0
@@ -1538,16 +1541,16 @@ snapshots:
     dependencies:
       uint8array-tools: 0.0.10
 
-  viem@2.57.7(typescript@5.9.2):
+  viem@2.58.10(typescript@5.9.2):
     dependencies:
       '@noble/curves': 1.9.1
       '@noble/hashes': 1.8.0
       '@scure/bip32': 1.7.0
       '@scure/bip39': 1.6.0
       abitype: 1.2.3(typescript@5.9.2)
-      isows: 1.0.7(ws@8.21.0)
-      ox: 0.14.56(typescript@5.9.2)
-      ws: 8.21.0
+      isows: 1.0.7(ws@8.23.1)
+      ox: 0.14.67(typescript@5.9.2)
+      ws: 8.23.1
     optionalDependencies:
       typescript: 5.9.2
     transitivePeerDependencies:
@@ -1570,4 +1573,4 @@ snapshots:
     dependencies:
       bs58check: 4.0.0
 
-  ws@8.21.0: {}
+  ws@8.23.1: {}
