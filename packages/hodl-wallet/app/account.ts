@@ -1,6 +1,6 @@
 import { clearSensitiveData } from '../sensitive-data.js';
 import { notice, showAddress, showError } from './output.js';
-import type { HostAction, WalletSession } from './session.js';
+import type { HostAction, NewAccount, WalletSession } from './session.js';
 import type { Choice, Ui } from './ui.js';
 
 type AccountAction =
@@ -64,31 +64,20 @@ export async function showAccountDetails(ui: Ui, session: WalletSession): Promis
 }
 
 async function createNewAccount(ui: Ui, session: WalletSession): Promise<void> {
-    let created = false;
-    if (await session.hasMnemonic()) {
-        const useExisting = await ui.confirm({ message: 'Use existing mnemonic to create account?', default: true });
-        if (useExisting) {
-            await session.createAccount('existing-mnemonic');
-            created = true;
-        }
+    let kind: NewAccount = 'random';
+    if (await session.hasMnemonic() && await ui.confirm({ message: 'Use existing mnemonic to create account?', default: true })) {
+        kind = 'existing-mnemonic';
+    } else if (await ui.confirm({ message: 'Create account with mnemonic?', default: true })) {
+        kind = await ui.select<12 | 24>({
+            message: 'Choose mnemonic phrase length:',
+            choices: [
+                { name: '12 words (standard)', value: 12 },
+                { name: '24 words (more secure)', value: 24 }
+            ],
+            default: 12
+        });
     }
-
-    if (!created) {
-        const withMnemonic = await ui.confirm({ message: 'Create account with mnemonic?', default: true });
-        if (withMnemonic) {
-            const words = await ui.select<12 | 24>({
-                message: 'Choose mnemonic phrase length:',
-                choices: [
-                    { name: '12 words (standard)', value: 12 },
-                    { name: '24 words (more secure)', value: 24 }
-                ],
-                default: 12
-            });
-            await session.createAccount(words);
-        } else {
-            await session.createAccount('random');
-        }
-    }
+    await session.createAccount(kind);
 
     const contacts = await session.contacts?.list() ?? [];
     if (session.contacts && contacts.length > 0) {
@@ -103,7 +92,7 @@ async function createNewAccount(ui: Ui, session: WalletSession): Promise<void> {
     }
 
     let message = 'Do you want to display sensitive information (private key';
-    if (await session.hasMnemonic()) message += ' and mnemonic';
+    if (kind !== 'random') message += ' and mnemonic';
     message += ')?';
 
     if (await ui.confirm({ message, default: false })) {

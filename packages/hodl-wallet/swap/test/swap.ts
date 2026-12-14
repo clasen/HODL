@@ -329,7 +329,9 @@ test('active swaps block BSC sends and unresolved BSC sends block swaps', async 
         const quoteId = (await f.service.quote('100')).quotes[0].quoteId;
         await f.db.set('sendRequest', 'unresolved', { network: 'bsc', state: 'broadcast_unknown' });
         await assert.rejects(f.service.execute(quoteId, 'blocked'), /existing BSC/);
-        await f.db.del('sendRequest', 'unresolved');
+        await f.db.set('sendRequest', 'unresolved', 'from', SOURCE);
+        await assert.rejects(f.service.execute(quoteId, 'same-sender'), /existing BSC/);
+        await f.db.set('sendRequest', 'unresolved', 'from', VAULT);
         await f.service.execute(quoteId, 'active');
         await assert.rejects(assertNoActiveSwap(f.db), /existing swap/);
     } finally { await f.close(); }

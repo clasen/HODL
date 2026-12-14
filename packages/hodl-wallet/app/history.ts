@@ -1,4 +1,7 @@
 import { walletConfig } from '../config.js';
+import { sameAddress } from '../network-registry.js';
+import { clearSensitiveData } from '../sensitive-data.js';
+import type { WalletStore } from '../wallet-store.js';
 import type { ChainTransfer, NetworkPlugin, TransferScan } from '../network/types.js';
 import type { TransferResult } from '../transfer-service.js';
 import { errorMessage } from './format.js';
@@ -30,10 +33,38 @@ export function isRecordedTransfer(value: unknown): value is RecordedTransfer {
         (value.status === undefined || typeof value.status === 'string');
 }
 
-/** The history keys holding a network's recorded transfers: its native token, plus the symbol older versions used for Optimism and Arbitrum. */
+/** Keep the distinct history keys even when several networks pay fees in ETH. */
+export function recordedTransferKey(plugin: NetworkPlugin): string {
+    if (plugin.id === 'op') return 'OP';
+    if (plugin.id === 'arb') return 'ARB';
+    return plugin.nativeToken;
+}
+
 export function recordedTransferKeys(plugin: NetworkPlugin): string[] {
-    const legacy = ({ op: 'OP', arb: 'ARB' } as Record<string, string | undefined>)[plugin.id];
-    return legacy ? [plugin.nativeToken, legacy] : [plugin.nativeToken];
+    const key = recordedTransferKey(plugin);
+    return key === plugin.nativeToken ? [key] : [plugin.nativeToken, key];
+}
+
+export async function readRecordedTransfers(store: WalletStore, plugin: NetworkPlugin, address: string): Promise<RecordedTransfer[]> {
+    const recorded = new Map<string, RecordedTransfer>();
+    for (const key of recordedTransferKeys(plugin)) {
+        const entries = await store.entries('transactions', address, key) as Array<[string, RecordedTransfer]> || [];
+        if (!entries.length) continue;
+        // Only the journal distinguishes L2 payments in the shared ETH history from older Ethereum records.
+        const networks = new Map<string, string>();
+        if (key === 'ETH') {
+            const journal = await store.entries('sendRequest') as Array<[string, Pick<JournalTransfer, 'from' | 'network' | 'transactionHash'>]> || [];
+            try {
+                for (const [, tx] of journal) {
+                    if (sameAddress(plugin.family, tx.from, address)) networks.set(tx.transactionHash, tx.network);
+                }
+            } finally { clearSensitiveData(journal); }
+        }
+        for (const [, tx] of entries) {
+            if (key !== 'ETH' || (networks.get(tx.hash) ?? 'eth') === plugin.id) recorded.set(tx.hash, tx);
+        }
+    }
+    return [...recorded.values()];
 }
 
 /** Transfers sent from `address`, oldest first: the recorded ones and the journal's, whose status wins for the same hash. */
@@ -45,7 +76,7 @@ export async function sentTransfers(
     contactName: (address: string) => Promise<string | undefined>
 ): Promise<SentTransfer[]> {
     const history = recorded.map(transfer => ({ ...transfer }));
-    for (const transfer of journal.filter(item => item.from === address)) {
+    for (const transfer of journal.filter(item => item.network === plugin.id && sameAddress(plugin.family, item.from, address))) {
         const existing = history.find(item => item.hash === transfer.transactionHash);
         if (existing) existing.status = transfer.status;
         else history.push({

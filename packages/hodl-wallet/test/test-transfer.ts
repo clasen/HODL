@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { NodeSession } from '../node-session.js';
+import { ProfileLock } from '../profile-lock.js';
 import Persist from '../persist.js';
 import { readStoredProfile } from './stored-profile.js';
 import { REPLACED_MESSAGE, TransferService } from '../transfer-service.js';
@@ -13,7 +15,7 @@ import { NetworkRegistry } from '../network-registry.js';
 import * as bitcoin from 'bitcoinjs-lib';
 import BitcoinNetwork from '../network/lib/BitcoinNetwork.js';
 import Web3Network from '../network/lib/Web3Network.js';
-import { pad, toHex } from 'viem';
+import { keccak256, pad, toHex } from 'viem';
 import btc from '../network/btc.js';
 import type { NetworkPlugin, PreparedTransfer, TransactionStatus, WalletAccount } from '../network/types.js';
 
@@ -68,6 +70,111 @@ async function fixture(family: 'bitcoin' | 'evm' = 'bitcoin') {
         async close() { await db.dispose(); fs.rmSync(directory, { recursive: true, force: true }); }
     };
 }
+
+async function interactiveSession(t: TestContext) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hodl-session-'));
+    t.mock.method(os, 'homedir', () => home);
+    const lock = new ProfileLock(path.join(home, 'profile.lock'));
+    lock.acquire();
+    const session = new NodeSession('fixture-password', lock);
+    t.after(async () => {
+        await session.close();
+        fs.rmSync(home, { recursive: true, force: true });
+    });
+    await session.connect();
+    const select = (id: string) => session.selectNetwork(new NetworkRegistry().get(id));
+    await select('eth');
+    return { session, select };
+}
+
+test('account details only show a phrase that restores the selected account', async t => {
+    const { session, select } = await interactiveSession(t);
+    await session.createAccount(12);
+    const original = await session.address();
+    await select('btc');
+    await session.createAccount(24);
+    await select('eth');
+    const details = await session.accountDetails();
+    assert.ok(details?.mnemonic);
+    assert.equal((await session.network.accountFromMnemonic(details.mnemonic)).address, original);
+    await session.importPrivateKey((await session.network.createAccount()).privateKey);
+    assert.ok(!(await session.accountDetails())?.mnemonic);
+    await session.createAccount('random');
+    assert.ok(!(await session.accountDetails())?.mnemonic);
+    await select('btc');
+    assert.ok((await session.accountDetails())?.mnemonic);
+});
+
+test('clearing the selected address book keeps contacts on other networks', async t => {
+    const { session, select } = await interactiveSession(t);
+    await session.contacts.set('first', 'Alice');
+    await select('btc');
+    await session.contacts.set('second', 'Bob');
+    await session.contacts.clear();
+    assert.deepEqual(await session.contacts.list(), []);
+    await select('eth');
+    assert.equal(await session.contacts.get('first'), 'Alice');
+});
+
+test('pending sends stay with their sender across account replacements', async t => {
+    const { session } = await interactiveSession(t);
+    const account = await session.network.createAccount();
+    await session.importPrivateKey(account.privateKey);
+    const draft = { to: account.address, amount: '1', asset: 'ETH' };
+    session.network.prepareTransfer = async from => ({
+        ...draft, from: from.address, amountBaseUnits: '1000000000000000000',
+        fee: { asset: 'ETH', amount: '0', baseUnits: '0', decimals: 18, estimated: true },
+        rawTransaction: 'fixture', transactionHash: from.address
+    });
+    session.network.getTransactionStatus = async transactionHash => ({ transactionHash, state: 'not_found' });
+    session.network.superseded = async () => false;
+    session.network.sendSignedTransaction = async () => { throw new Error('Response lost'); };
+    await assert.rejects(session.transfers.send(draft, 'first'), { code: 'BROADCAST_UNKNOWN' });
+    await session.createAccount('random');
+    assert.deepEqual(await session.transfers.pending(), []);
+    await assert.rejects(session.transfers.send(draft, 'first'), { code: 'IDEMPOTENCY_CONFLICT' });
+    session.network.sendSignedTransaction = async () => {};
+    assert.equal((await session.transfers.send(draft, 'second')).status, 'confirmed');
+    await session.importPrivateKey(account.privateKey);
+    assert.deepEqual((await session.transfers.pending()).map(tx => tx.requestId), ['first']);
+    await assert.rejects(session.transfers.send(draft, 'third'), { code: 'BROADCAST_UNKNOWN' });
+});
+
+test('recorded transfers stay on their own network when the native token is shared', async t => {
+    const { session, select } = await interactiveSession(t);
+    await session.createAccount('random');
+    const from = await session.address();
+    const draft = { to: from, amount: '1', asset: 'ETH' };
+    for (const id of ['eth', 'op', 'arb']) {
+        await select(id);
+        session.network.getAssetBalance = async (_address, asset) => ({ asset, amount: '0', baseUnits: '0', decimals: 18 });
+        await session.transfers.record({
+            ...draft, from, network: id, transactionHash: id, status: 'confirmed', amountBaseUnits: '1000000000000000000',
+            fee: { asset: 'ETH', amount: '0', baseUnits: '0', decimals: 18, estimated: true }
+        }, draft);
+    }
+    for (const id of ['eth', 'op', 'arb']) {
+        await select(id);
+        assert.deepEqual((await session.sentTransfers()).map(tx => tx.url), [session.plugin.explorer + id]);
+    }
+});
+
+test('a successful replacement receipt cannot confirm the original EVM payment', async () => {
+    const network = new Web3Network(new NetworkRegistry().get('eth'));
+    const client = (network as any).client;
+    const raw = '0x1234';
+    const hash = keccak256(raw);
+    const other = keccak256('0x5678');
+    client.sendRawTransaction = async () => hash;
+    client.waitForTransactionReceipt = async () => ({ status: 'success', transactionHash: other });
+    await assert.rejects(network.sendSignedTransaction(raw), /hash/i);
+    client.getTransactionReceipt = client.waitForTransactionReceipt;
+    await assert.rejects(network.getTransactionStatus(hash), /hash/i);
+    client.waitForTransactionReceipt = async () => ({ status: 'success', transactionHash: hash });
+    await network.sendSignedTransaction(raw);
+    client.sendRawTransaction = async () => other;
+    await assert.rejects(network.sendSignedTransaction(raw), /hash/i);
+});
 
 test('submitted Bitcoin transaction is refreshed through the CLI service without signing or broadcasting again', async () => {
     const f = await fixture();

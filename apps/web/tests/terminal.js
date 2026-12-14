@@ -6,7 +6,7 @@ export const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon a
 export const EVM_FROM = '0x9858EfFD232B4033E47d90003D41EC34EcaEda94';
 export const BTC_FROM = 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu';
 
-export const NETWORKS = { btc: '[BTC] Bitcoin', eth: '[ETH] Ethereum', bsc: '[BSC] BNB Smart Chain', pol: '[POL] Polygon' };
+export const NETWORKS = { btc: '[BTC] Bitcoin', eth: '[ETH] Ethereum', bsc: '[BSC] BNB Smart Chain', pol: '[POL] Polygon', op: '[OP] Optimism' };
 export const MAIN = 'What would you like to do?';
 
 export const out = page => page.locator('#out');

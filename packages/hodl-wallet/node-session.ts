@@ -5,14 +5,14 @@ import Persist from './persist.js';
 import { walletConfig } from './config.js';
 import { TransferService } from './transfer-service.js';
 import type { TransferResult } from './transfer-service.js';
-import { NetworkRegistry, byRecentUse, isNetworkUsageEntry, networkStorageName, recordNetworkUse } from './network-registry.js';
+import { NetworkRegistry, byRecentUse, isNetworkUsageEntry, networkStorageName, recordNetworkUse, sameAddress } from './network-registry.js';
 import { ProfileLock } from './profile-lock.js';
 import { SwapService } from './swap/service.js';
 import { routeForNetwork } from './swap/routes.js';
 import { errorMessage } from './app/format.js';
 import { showError } from './app/output.js';
 import { swapMenu } from './app/swap.js';
-import { isTransferSnapshot, recentTransferRows, recordedTransferKeys, rescanTransfers, sentTransfers, type RecordedTransfer } from './app/history.js';
+import { isTransferSnapshot, readRecordedTransfers, recentTransferRows, recordedTransferKey, rescanTransfers, sentTransfers, type RecordedTransfer } from './app/history.js';
 import type {
     AccountDetails, Contact, ContactsPort, HostAction, NewAccount, PendingTransfer, RecentTransfers, SentTransfer,
     SessionCapabilities, TransferDraft, TransferPort, WalletSession
@@ -188,14 +188,19 @@ export class NodeSession implements WalletSession {
     async accountDetails(): Promise<AccountDetails | null> {
         const account = await this.getAccount();
         if (!account) return null;
-        const mnemonic = await this.getMnemonic();
-        const details = {
-            address: await this.address(),
-            privateKey: account.privateKey,
-            ...(mnemonic ? { mnemonic } : {})
-        };
-        Persist.clearSensitiveData(account);
-        return details;
+        let derived: WalletAccount | undefined;
+        try {
+            const { address, privateKey } = account;
+            const mnemonic = account.mnemonic ?? await this.getMnemonic();
+            if (mnemonic && this.network.validateMnemonic(mnemonic)) {
+                derived = await this.network.accountFromMnemonic(mnemonic);
+                if (sameAddress(this.plugin.family, derived.address, address)) return { address, privateKey, mnemonic };
+            }
+            return { address, privateKey };
+        } finally {
+            Persist.clearSensitiveData(derived);
+            Persist.clearSensitiveData(account);
+        }
     }
 
     async tokenBalances(): Promise<Array<[string, string]>> {
@@ -204,10 +209,7 @@ export class NodeSession implements WalletSession {
 
     async sentTransfers(): Promise<SentTransfer[]> {
         const address = await this.address();
-        const recorded: RecordedTransfer[] = [];
-        for (const key of recordedTransferKeys(this.selectedNetwork)) {
-            recorded.push(...await this.db.values('transactions', address, key) as RecordedTransfer[]);
-        }
+        const recorded = await readRecordedTransfers(this.db, this.selectedNetwork, address);
         return sentTransfers(this.selectedNetwork, address, recorded, await this.transferService().list(),
             recipient => this.contactName(recipient));
     }
@@ -254,12 +256,15 @@ export class NodeSession implements WalletSession {
 
     private transferPort(): TransferPort {
         return {
-            pending: async (): Promise<PendingTransfer[]> => (await this.transferService().list())
-                .filter(transfer => !['confirmed', 'failed'].includes(transfer.status))
-                .map(transfer => ({
-                    requestId: transfer.requestId!, to: transfer.to, asset: transfer.asset,
-                    amount: transfer.amount, status: transfer.status
-                })),
+            pending: async (): Promise<PendingTransfer[]> => {
+                const sender = await this.address();
+                return (await this.transferService().list())
+                    .filter(transfer => sameAddress(this.plugin.family, transfer.from, sender) && !['confirmed', 'failed'].includes(transfer.status))
+                    .map(transfer => ({
+                        requestId: transfer.requestId!, to: transfer.to, asset: transfer.asset,
+                        amount: transfer.amount, status: transfer.status
+                    }));
+            },
             preview: async ({ to, asset }) => {
                 const preview = await this.transferService().send({ wallet: 'default', to, asset, amount: 'max', dryRun: true });
                 return { amount: preview.amount, fee: preview.fee };
@@ -288,7 +293,7 @@ export class NodeSession implements WalletSession {
             get: async address => (await this.db.get('contact', this.storageNetworkName, address) as StoredContact | undefined)?.name,
             set: async (address, name) => { await this.db.set('contact', this.storageNetworkName, address, 'name', name); },
             delete: async address => { await this.db.del('contact', this.storageNetworkName, address); },
-            clear: async () => { await this.db.del('contact'); }
+            clear: async () => { await this.db.del('contact', this.storageNetworkName); }
         };
     }
 
@@ -312,9 +317,10 @@ export class NodeSession implements WalletSession {
             balance
         };
         const address = await this.address();
-        const history = await this.db.values('transactions', address, this.selectedNetwork.nativeToken) as RecordedTransfer[] || [];
+        const key = recordedTransferKey(this.selectedNetwork);
+        const history = await this.db.values('transactions', address, key) as RecordedTransfer[] || [];
         if (!history.some(entry => entry.hash === hash)) {
-            await this.db.add('transactions', address, this.selectedNetwork.nativeToken, transaction);
+            await this.db.add('transactions', address, key, transaction);
         }
     }
 

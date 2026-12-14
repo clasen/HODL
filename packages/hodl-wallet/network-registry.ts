@@ -25,6 +25,10 @@ export function networkStorageName(network: NetworkPlugin): string {
     return network.storageName ?? network.name;
 }
 
+export function sameAddress(family: NetworkPlugin['family'], a: string, b: string): boolean {
+    return family === 'evm' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 export function isNetworkUsageEntry(value: unknown): value is NetworkUsageEntry {
     return (
         typeof value === 'object' &&

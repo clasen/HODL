@@ -370,16 +370,18 @@ test('sent transfers travel in CLI .HODL files and survive replacing the wallet 
         createdAt: `2026-01-0${digit}T00:00:00.000Z`, updatedAt: `2026-01-0${digit}T00:00:00.000Z`
     });
     const recorded = { timestamp: '2025-12-01T00:00:00.000Z', recipient: '0x' + '4'.repeat(40), token: 'ETH', amount: '1.25', hash: hash('1'), balance: '3' };
+    const optimism = { ...saved('confirmed', '3'), network: 'op' };
+    const shared = { legacy: recorded, optimism: { ...recorded, hash: optimism.transactionHash, amount: optimism.amount, recipient: optimism.to } };
     const file = await hodlFile({ account, mnemonic: PHRASE,
-        transactions: { [EVM_FROM]: { ETH: { legacy: recorded } }, [stranger]: { ETH: { other: { ...recorded, hash: hash('8') } } } },
-        sendRequest: { sent: saved('confirmed', '2'), undecided: saved('prepared', '6'), foreign: saved('confirmed', '7', stranger) } });
+        transactions: { [EVM_FROM]: { ETH: shared }, [stranger]: { ETH: { other: { ...recorded, hash: hash('8') } } } },
+        sendRequest: { sent: saved('confirmed', '2'), optimism, undecided: saved('prepared', '6'), foreign: saved('confirmed', '7', stranger) } });
     const sentTransfers = async () => {
         await ready(page);
         await choose(page, MAIN, 'Show Transfers');
         await ready(page);
         const rows = page.locator('#out .tbl tbody').last();
         for (const digit of ['1', '2']) await expect(rows).toContainText(hash(digit));
-        for (const digit of ['6', '7', '8']) await expect(rows).not.toContainText(hash(digit));
+        for (const digit of ['3', '6', '7', '8']) await expect(rows).not.toContainText(hash(digit));
     };
 
     await firstRun(page);
@@ -389,9 +391,16 @@ test('sent transfers travel in CLI .HODL files and survive replacing the wallet 
     await replaceWith(page, 'Import Mnemonic (12 or 24 words)');
     await answer(page, 'Enter your mnemonic phrase', PHRASE);
     await sentTransfers();
+    await switchNetwork(page, 'op');
+    await choose(page, MAIN, 'Show Transfers');
+    await ready(page);
+    const rows = page.locator('#out .tbl tbody').last();
+    await expect(rows).toContainText(hash('3'));
+    await expect(rows).not.toContainText(hash('1'));
+    await expect(rows).not.toContainText(hash('2'));
 
     const { default: Persist } = await import('hodl-wallet/dist/persist.js');
     const profile = Persist.decrypt((await exportHodl(page)).text, PASSWORD);
-    expect(profile.transactions).toEqual({ [EVM_FROM]: { ETH: { legacy: recorded } } });
-    expect(profile.sendRequest).toEqual({ sent: saved('confirmed', '2') });
+    expect(profile.transactions).toEqual({ [EVM_FROM]: { ETH: shared } });
+    expect(profile.sendRequest).toEqual({ sent: saved('confirmed', '2'), optimism });
 });

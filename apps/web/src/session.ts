@@ -55,7 +55,7 @@ export class BrowserSession implements WalletSession {
             get: address => this.wallet.contactName(this.selected.id, address),
             set: (address, name) => this.wallet.saveContact(this.selected.id, address, name),
             delete: address => this.wallet.deleteContact(this.selected.id, address),
-            clear: () => this.wallet.clearContacts()
+            clear: () => this.wallet.clearContacts(this.selected.id)
         };
     }
 

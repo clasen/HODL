@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { keccak256 } from 'viem';
 import { runAgentCli } from '../agent-cli.js';
 import { formatUnits, normalizeDecimal, parseDecimalToUnits } from '../amounts.js';
 import { NetworkRegistry } from '../network-registry.js';
@@ -312,22 +313,24 @@ async function testRegistryAndDerivation() {
     assert.equal(bitcoinAccount.address, 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu');
 
     const statusNetwork = /** @type {any} */ (new eth.NetworkClass(eth));
+    const raw = '0x1234';
+    const transactionHash = keccak256(raw);
     statusNetwork.client = {
         async getTransactionReceipt() {
-            return { status: 'reverted' };
+            return { status: 'reverted', transactionHash };
         },
         async getTransaction() {
             return null;
         },
         async sendRawTransaction() {
-            return '0xhash';
+            return transactionHash;
         },
         async waitForTransactionReceipt() {
-            return { status: 'reverted' };
+            return { status: 'reverted', transactionHash };
         }
     };
-    assert.equal((await statusNetwork.getTransactionStatus('0xhash')).state, 'failed');
-    await assert.rejects(statusNetwork.sendSignedTransaction('0xraw'), /reverted/);
+    assert.equal((await statusNetwork.getTransactionStatus(transactionHash)).state, 'failed');
+    await assert.rejects(statusNetwork.sendSignedTransaction(raw), /reverted/);
 }
 
 async function testProfilesAndCli() {

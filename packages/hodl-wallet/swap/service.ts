@@ -166,7 +166,7 @@ export class SwapService {
         if (used) {
             throw new AgentError('IDEMPOTENCY_CONFLICT', 'This quote was already used. Resume its existing request ID.', 3);
         }
-        await this.assertNoPendingSend(route);
+        await this.assertNoPendingSend(route, quote.from);
         const account = await this.source(route);
         try {
             if (!sameAssetAddress(route.source, account.address, quote.from)) throw new Error('Source wallet changed since quotation.');
@@ -399,11 +399,14 @@ export class SwapService {
         if (this.quoteExpired(quote)) throw new AgentError('SWAP_QUOTE_EXPIRED', 'Quote expired. Obtain and confirm a new quote.', 3);
     }
 
-    private async assertNoPendingSend(route: SwapRoute): Promise<void> {
-        const sends = await this.db.entries('sendRequest') as Array<[string, { network: string; state: string }]> || [];
-        if (sends.some(([, send]) => send.network === route.source.network.id && !['confirmed', 'failed'].includes(send.state))) {
-            throw new AgentError('BROADCAST_UNKNOWN', `Resolve the existing ${route.source.network.id.toUpperCase()} transfer before starting a swap.`, 3);
-        }
+    private async assertNoPendingSend(route: SwapRoute, from: string): Promise<void> {
+        const sends = await this.db.entries('sendRequest') as Array<[string, { network: string; state: string; from: string }]> || [];
+        try {
+            if (sends.some(([, send]) => send.network === route.source.network.id && !['confirmed', 'failed'].includes(send.state) &&
+                (!send.from || sameAssetAddress(route.source, send.from, from)))) {
+                throw new AgentError('BROADCAST_UNKNOWN', `Resolve the existing ${route.source.network.id.toUpperCase()} transfer before starting a swap.`, 3);
+            }
+        } finally { clearSensitiveData(sends); }
     }
 
     private async source(route: SwapRoute): Promise<WalletAccount> {

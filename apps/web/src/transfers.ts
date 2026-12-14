@@ -1,5 +1,6 @@
 import { AgentError, NetworkRegistry, REPLACED_MESSAGE, TransferService, clearSensitiveData, normalizeDecimal,
     type TransferEstimate, type TransferResult, type WalletAccount } from 'hodl-wallet/browser';
+import { blocksPayment } from 'hodl-wallet/dist/transfer-service.js';
 import { webConfig } from '../config.mjs';
 import { BrowserVault } from './vault.js';
 import { VaultError } from './vault-error.js';
@@ -53,23 +54,32 @@ export class BrowserTransfers {
         network.getTransactionStatus = hash => networkRequest(() => status(hash), scope.check);
         const superseded = network.superseded?.bind(network);
         if (superseded) network.superseded = raw => networkRequest(() => superseded(raw), scope.check);
-        return { plugin, network, service: new TransferService(scope.store, plugin, network) };
+        const service = new TransferService(scope.store, plugin, network);
+        const sender = async () => {
+            const address = await scope.store.get('account', plugin.NetworkClass.name, 'address');
+            if (typeof address !== 'string') throw new VaultError('This wallet has no account for the selected network.');
+            return address;
+        };
+        const pending = async () => {
+            const address = await sender();
+            const transfers = (await service.list()).filter(transfer => blocksPayment(transfer, plugin, address));
+            return { address, transfers };
+        };
+        return { plugin, network, service, sender, pending };
     }
 
     async estimate(input: TransferInput): Promise<TransferReview> {
         const scope = this.begin();
         this.review = undefined;
         try {
-            const { plugin, network, service } = this.service(input.network, scope);
+            const { plugin, network, pending } = this.service(input.network, scope);
             const to = input.to.trim();
             if (!network.validateAddress(to)) throw new VaultError('Enter a valid recipient address for this network.');
             const asset = input.asset.toUpperCase();
             if (asset !== plugin.nativeToken && !plugin.tokens[asset]) throw new VaultError('Choose an asset configured for this network.');
             const amount = normalizeDecimal(input.amount.trim());
-            const address = await scope.store.get('account', plugin.NetworkClass.name, 'address');
-            if (typeof address !== 'string') throw new VaultError('This wallet has no account for the selected network.');
-            const unresolved = (await service.list()).find(transfer => ['prepared', 'broadcasting', 'broadcast_unknown'].includes(transfer.status));
-            if (unresolved) throw new VaultError('Resolve the saved transfer in local activity before creating another payment on this network.');
+            const { address, transfers } = await pending();
+            if (transfers.length) throw new VaultError('Resolve the saved transfer in local activity before creating another payment on this network.');
             const estimate = await networkRequest(() => network.estimateTransfer(address, to, amount, asset), scope.check);
             const value: TransferReview = { ...estimate, id: crypto.randomUUID(), network: plugin.id,
                 networkName: plugin.name.replace(/^\[[^\]]+\]\s*/, ''),
@@ -84,12 +94,11 @@ export class BrowserTransfers {
     async preview(networkId: string, to: string, asset: string): Promise<{ amount: string; fee: TransferEstimate['fee'] }> {
         const scope = this.begin();
         try {
-            const { plugin, network } = this.service(networkId, scope);
+            const { plugin, network, sender } = this.service(networkId, scope);
             if (!network.validateAddress(to.trim())) throw new VaultError('Enter a valid recipient address for this network.');
             const symbol = asset.toUpperCase();
             if (symbol !== plugin.nativeToken && !plugin.tokens[symbol]) throw new VaultError('Choose an asset configured for this network.');
-            const address = await scope.store.get('account', plugin.NetworkClass.name, 'address');
-            if (typeof address !== 'string') throw new VaultError('This wallet has no account for the selected network.');
+            const address = await sender();
             const { amount, fee } = await networkRequest(() => network.estimateTransfer(address, to.trim(), 'max', symbol), scope.check);
             return { amount, fee };
         } catch (error) { throw transferError(error); }
@@ -100,9 +109,9 @@ export class BrowserTransfers {
     async unresolved(networkId: string): Promise<TransferResult[]> {
         const scope = this.begin();
         try {
-            const saved = await this.service(networkId, scope).service.list();
+            const { transfers } = await this.service(networkId, scope).pending();
             scope.check();
-            return saved.filter(transfer => ['prepared', 'broadcasting', 'broadcast_unknown'].includes(transfer.status));
+            return transfers;
         } finally { this.active = false; }
     }
 
@@ -110,9 +119,9 @@ export class BrowserTransfers {
         const scope = this.begin();
         this.review = undefined;
         try {
-            const { plugin, service } = this.service(networkId, scope);
-            const saved = (await service.list()).find(transfer => transfer.requestId === requestId);
-            if (!saved || !['prepared', 'broadcasting', 'broadcast_unknown'].includes(saved.status)) throw new VaultError('This transfer is not awaiting broadcast recovery. Refresh local activity.');
+            const { plugin, pending } = this.service(networkId, scope);
+            const saved = (await pending()).transfers.find(transfer => transfer.requestId === requestId);
+            if (!saved) throw new VaultError('This transfer is not awaiting broadcast recovery. Refresh local activity.');
             const value: TransferReview = { from: saved.from, to: saved.to, asset: saved.asset,
                 amount: saved.amount, amountBaseUnits: saved.amountBaseUnits, fee: saved.fee,
                 id: requestId, network: plugin.id, networkName: plugin.name.replace(/^\[[^\]]+\]\s*/, ''),

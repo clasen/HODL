@@ -1,6 +1,7 @@
 import { sha256 } from '#environment';
 import { normalizeDecimal } from './amounts.js';
 import { AgentError } from './agent-errors.js';
+import { sameAddress } from './network-registry.js';
 import { clearSensitiveData } from './sensitive-data.js';
 import type { WalletStore } from './wallet-store.js';
 import { assertNoActiveSwap } from './swap/service.js';
@@ -36,6 +37,12 @@ export type TransferResult = Omit<PreparedTransfer, 'rawTransaction'> & {
     status: StoredSendRequest['state'] | 'dry-run';
     requestId?: string;
 };
+
+/** Only an unresolved broadcast by this sender blocks a new payment on the network. */
+export function blocksPayment(transfer: TransferResult, plugin: NetworkPlugin, sender: string): boolean {
+    return transfer.network === plugin.id && sameAddress(plugin.family, transfer.from, sender) &&
+        (transfer.status === 'prepared' || transfer.status === 'broadcasting' || transfer.status === 'broadcast_unknown');
+}
 
 // The caller owns the connected database and holds its profile lock.
 export class TransferService {
@@ -128,8 +135,7 @@ export class TransferService {
                 }
             } else {
                 await assertNoActiveSwap(this.db, this.plugin.id);
-                const unresolved = (await this.list()).find(candidate =>
-                    candidate.status === 'prepared' || candidate.status === 'broadcasting' || candidate.status === 'broadcast_unknown');
+                const unresolved = (await this.list()).find(candidate => blocksPayment(candidate, this.plugin, account.address));
                 if (unresolved) {
                     throw new AgentError('BROADCAST_UNKNOWN', 'Another transfer on this network has unresolved broadcast state.', 5,
                         { requestId: unresolved.requestId, transactionHash: unresolved.transactionHash });

@@ -1,6 +1,8 @@
-import { NetworkRegistry, SwapService, clearSensitiveData, terminalSwapStates, walletConfig, isNetworkUsageEntry, isRecordedTransfer, isTransferSnapshot, networkStorageName, recordNetworkUse, recordedTransferKeys,
+import { NetworkRegistry, SwapService, clearSensitiveData, terminalSwapStates, walletConfig, isNetworkUsageEntry, isRecordedTransfer, isTransferSnapshot, networkStorageName, recordNetworkUse,
     rescanTransfers, type AccountDetails, type Contact, type ChainTransfer, type NetworkUsage, type RecordedTransfer, type TransferSnapshot, type WalletAccount,
     type AssetBalance, type SwapRouteId, type SwapState } from 'hodl-wallet/browser';
+import { readRecordedTransfers } from 'hodl-wallet/dist/app/history.js';
+import { sameAddress } from 'hodl-wallet/dist/network-registry.js';
 import { webConfig } from '../config.mjs';
 import { openHodlFile, sealHodlFile, type HodlFile } from './hodl-file.js';
 import { BrowserVault, type VaultData } from './vault.js';
@@ -34,10 +36,6 @@ function walletName(name: string): string {
     const normalized = name.trim();
     if (!normalized || normalized.length > webConfig.vault.nameMaxChars) throw new VaultError('Enter a valid wallet name.');
     return normalized;
-}
-
-function sameAddress(family: Family, a: string, b: string): boolean {
-    return family === 'evm' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 function isContacts(value: unknown): value is Contacts {
@@ -361,11 +359,7 @@ export class BrowserWallet {
     /** Transfers the CLI recorded from `address` on a network, outside the journal. */
     async recordedTransfers(networkId: string, address: string): Promise<RecordedTransfer[]> {
         const { store } = this.vault.scope();
-        const recorded: RecordedTransfer[] = [];
-        for (const key of recordedTransferKeys(this.registry.get(networkId))) {
-            recorded.push(...(await store.entries('transactions', address, key) as Array<[string, RecordedTransfer]>).map(([, transfer]) => transfer));
-        }
-        return recorded;
+        return readRecordedTransfers(store, this.registry.get(networkId), address);
     }
     cancelTransferReview(): void { this.transfers.reset(); }
 
@@ -401,9 +395,9 @@ export class BrowserWallet {
         await store.flush();
     }
 
-    async clearContacts(): Promise<void> {
+    async clearContacts(networkId: string): Promise<void> {
         const { store } = this.vault.scope();
-        await store.set('contact', {});
+        await store.set('contact', this.contactBook(networkId), {});
         await store.flush();
     }
 

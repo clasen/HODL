@@ -371,6 +371,7 @@ export default class Web3Network extends BaseNetwork {
         const hash = transactionHash as Hex;
         const receipt = await this.client.getTransactionReceipt({ hash }).catch(missingTransaction);
         if (receipt) {
+            this.checkReceipt(hash, receipt);
             return {
                 state: receipt.status === 'reverted' ? 'failed' : 'confirmed',
                 transactionHash
@@ -449,13 +450,23 @@ export default class Web3Network extends BaseNetwork {
         return bip39.validateMnemonic(mnemonic, wordlist);
     }
 
+    private checkReceipt(hash: Hex, receipt: { transactionHash: Hex; status: string }): void {
+        // viem can resolve the wait with a cancellation or another transaction using the same nonce.
+        if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) throw new Error('Receipt hash does not match the signed transaction.');
+        if (receipt.status !== 'success' && receipt.status !== 'reverted') throw new Error('Invalid transaction receipt status.');
+    }
+
     async sendSignedTransaction(signedTx: SignedTransaction | string): Promise<unknown> {
         const rawTransaction = typeof signedTx === 'string' ? signedTx : signedTx.rawTransaction;
         if (!rawTransaction) {
             throw new Error('Signed transaction rawTransaction is required.');
         }
-        const hash = await this.client.sendRawTransaction({ serializedTransaction: rawTransaction as Hex });
+        const serializedTransaction = rawTransaction as Hex;
+        const hash = keccak256(serializedTransaction);
+        const submitted = await this.client.sendRawTransaction({ serializedTransaction });
+        if (submitted.toLowerCase() !== hash) throw new Error('Broadcast hash does not match the signed transaction.');
         const receipt = await this.client.waitForTransactionReceipt({ hash });
+        this.checkReceipt(hash, receipt);
 
         if (receipt.status === 'reverted') {
             throw new Error('Transaction was mined but reverted.');

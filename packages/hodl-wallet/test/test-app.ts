@@ -270,6 +270,15 @@ test('importing validates input, skips empty input and reports an invalid privat
     assert.equal(rejected.tables.at(-1)!.head[0], 'Invalid private-key.');
 });
 
+test('creating a random account never offers to display a previous recovery phrase', async () => {
+    const session = fakeSession({ hasMnemonic: async () => true });
+    const ui = new ScriptedUi(['Create New Account', true, false, false, false]);
+    await loadAccount(ui, session, true);
+    assert.deepEqual(session.calls, ['create random']);
+    assert.doesNotMatch(ui.prompts.at(-1)!.message, /mnemonic/);
+    ui.done();
+});
+
 test('account details are shown as a secret table and cleared afterwards', async () => {
     let details: { privateKey: string; mnemonic?: string } | undefined;
     const session = fakeSession({ accountDetails: async () => (details = { address: 'a', privateKey: 'secret-key', mnemonic: 'secret words' } as never) });
