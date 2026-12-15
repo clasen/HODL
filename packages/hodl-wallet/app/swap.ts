@@ -172,9 +172,10 @@ async function trackSwaps(ui: Ui, service: SwapPort): Promise<void> {
             ]
         });
         if (requestId === 'back') return;
-        const current = refreshed.has(requestId) ? swaps.find(swap => swap.requestId === requestId)! :
+        const selected = swaps.find(swap => swap.requestId === requestId)!;
+        const current = refreshed.has(requestId) ? selected :
             await withSpinner(ui, 'Checking swap status…', () => service.status(requestId));
-        showSwap(ui, current, current.state !== swaps.find(swap => swap.requestId === requestId)!.state);
+        showSwap(ui, current, !terminalSwapStates.includes(current.state) || current.state !== selected.state);
         if (terminalSwapStates.includes(current.state)) return;
         await followSwap(ui, service, current, false);
     } catch (error) { report(ui, error, 'Could not update swaps.'); }
@@ -190,7 +191,8 @@ function pause(ms: number, leaving: Promise<void>): Promise<void> {
 /** Polls until the swap settles, needs attention, or the person leaves. A request under way always finishes first. */
 async function followSwap(ui: Ui, service: SwapPort, initial: SwapView, resume: boolean): Promise<void> {
     ui.print('Updating automatically. Press Enter to return to the menu. Leaving this screen does not cancel funds already sent.');
-    const watch = ui.watch('Updating swap…');
+    const status = (state: SwapState): string => `${labels[state]} · Enter to return`;
+    const watch = ui.watch(status(initial.state));
     let left = false;
     let aborted: unknown;
     const leaving = watch.left.then(() => { left = true; }, error => { aborted = error; });
@@ -198,39 +200,65 @@ async function followSwap(ui: Ui, service: SwapPort, initial: SwapView, resume: 
         if (aborted) throw aborted;
         return left;
     };
-    let previous = swapDisplayKey(initial);
+    let previous = initial.state;
+    let details = swapDetails(initial);
     try {
         while (!settled()) {
             const operation = await (resume ? service.resume(initial.requestId) : service.status(initial.requestId));
             if (settled()) return;
-            const signature = swapDisplayKey(operation);
-            if (signature !== previous) { watch.pause(); showSwap(ui, operation); previous = signature; }
-            if (terminalSwapStates.includes(operation.state) || operation.state === 'needs_attention') return;
-            watch.update(`${labels[operation.state]}${operation.message ? ` · ${operation.message}` : ''} · Enter to return`);
+            const { state } = operation;
+            const finished = terminalSwapStates.includes(state) || state === 'needs_attention';
+            const current = swapDetails(operation);
+            const changes = current.filter(line => !details.includes(line));
+            if (state !== previous && state !== 'failed' && state !== 'needs_attention') {
+                const confirmed = (previous === 'deposit_pending' || previous === 'deposit_confirmed') &&
+                    operation.transactions.some(step => step.kind === 'deposit' && step.confirmed);
+                changes.unshift(`${confirmed ? '✓' : '·'} ${shortLabel(previous)}`);
+            }
+            if (finished) changes.push(`${state === 'completed' ? '✓ ' : ''}${labels[state]}`);
+            if (changes.length) {
+                watch.pause();
+                for (const line of changes) ui.print(line);
+                if (finished) return;
+                watch.update(status(state));
+            }
+            previous = state;
+            details = current;
             await pause(swapConfig.pollIntervalMs, leaving);
         }
     } finally { watch.stop(); }
 }
 
-function swapRow(swap: SwapView): string {
-    const stale = swap.updateError && !terminalSwapStates.includes(swap.state) ? ' · update unavailable' : '';
-    return `${swap.createdAt.slice(0, 16).replace('T', ' ')} · ${swap.quote.source.amount} ${swap.quote.source.asset} → ${swap.quote.destination.asset} · ${labels[swap.state].split(' · ')[0]}${stale}`;
+function shortLabel(state: SwapState): string {
+    return labels[state].split(' · ')[0];
 }
 
-function swapDisplayKey(operation: SwapView): string {
-    return JSON.stringify([operation.state, operation.confirmations, operation.updateError, operation.transactions, operation.delayed, operation.message, operation.payout, operation.refund, operation.refundConfirmations]);
+function swapRow(swap: SwapView): string {
+    const stale = swap.updateError && !terminalSwapStates.includes(swap.state) ? ' · update unavailable' : '';
+    return `${swap.createdAt.slice(0, 16).replace('T', ' ')} · ${swap.quote.source.amount} ${swap.quote.source.asset} → ${swap.quote.destination.asset} · ${shortLabel(swap.state)}${stale}`;
 }
 
 function showSwap(ui: Ui, swap: SwapView, showHeading = true): void {
-    if (showHeading) ui.print(`Swap ${swap.requestId}: ${labels[swap.state]} · ${swap.quote.source.asset} (${swap.quote.source.network}) → ${swap.quote.destination.asset} (${swap.quote.destination.network})`);
-    if (swap.payout) ui.print(`${swap.quote.destination.asset} confirmations: ${swap.confirmations}/${swap.requiredConfirmations}`);
-    for (const transaction of swap.transactions) ui.print(`${transaction.kind}: ${transaction.explorer}`);
-    if (swap.payout) ui.print(`${swap.quote.destination.asset} payout: ${swap.payout.amount} ${swap.quote.destination.asset} · ${swap.payout.explorer}`);
-    if (swap.refund) {
-        ui.print(`${swap.quote.source.asset} refund: ${swap.refund.amount} ${swap.quote.source.asset} · ${swap.refund.explorer}`);
-        ui.print(`${swap.quote.source.network.toUpperCase()} refund confirmations: ${swap.refundConfirmations}/${swap.requiredRefundConfirmations}`);
+    if (showHeading) {
+        const { source, destination } = swap.quote;
+        const result = terminalSwapStates.includes(swap.state) ? `: ${labels[swap.state]}` : '';
+        ui.print(`Swap ${swap.requestId}${result} · ${source.asset} (${source.network}) → ${destination.asset} (${destination.network})`);
     }
-    if (swap.message) ui.print(swap.message);
-    if (swap.updateError) ui.print(`Could not update or continue: ${swap.updateError} Last successful check: ${swap.lastCheckedAt || 'none'}.`);
-    if (swap.delayed) ui.print('This swap is taking longer than expected. Keep its ID and transaction links; do not send another deposit.');
+    for (const line of swapDetails(swap)) ui.print(line);
+}
+
+function swapDetails(swap: SwapView): string[] {
+    const lines = swap.transactions.map(transaction => `${transaction.kind}: ${transaction.explorer}`);
+    if (swap.payout) {
+        lines.push(`${swap.quote.destination.asset} payout: ${swap.payout.amount} ${swap.quote.destination.asset} · ${swap.payout.explorer}`);
+        lines.push(`${swap.quote.destination.asset} confirmations: ${swap.confirmations}/${swap.requiredConfirmations}`);
+    }
+    if (swap.refund) {
+        lines.push(`${swap.quote.source.asset} refund: ${swap.refund.amount} ${swap.quote.source.asset} · ${swap.refund.explorer}`);
+        lines.push(`${swap.quote.source.network.toUpperCase()} refund confirmations: ${swap.refundConfirmations}/${swap.requiredRefundConfirmations}`);
+    }
+    if (swap.message) lines.push(swap.message);
+    if (swap.updateError) lines.push(`Could not update or continue: ${swap.updateError} Last successful check: ${swap.lastCheckedAt || 'none'}.`);
+    if (swap.delayed) lines.push('This swap is taking longer than expected. Keep its ID and transaction links; do not send another deposit.');
+    return lines;
 }

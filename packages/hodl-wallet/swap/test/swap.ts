@@ -1078,6 +1078,47 @@ for (const outcome of ['completed', 'refunded']) {
 }
 
 
+test('following a new swap prints each stage and transaction once as confirmations advance', async t => {
+    const f = await fixture();
+    try {
+        const quote = (await f.service.quote('100')).quotes[0];
+        const operation = await f.service.execute(quote.quoteId, 'progress');
+        const transactions = operation.transactions.map(step => ({ ...step, confirmed: true }));
+        const payout = { hash: PAYOUT, amount: '0.0016', explorer: `https://example.org/${PAYOUT}` };
+        const updates = [
+            { ...operation, transactions, state: 'deposit_confirmed' },
+            { ...operation, transactions, state: 'swapping' },
+            { ...operation, transactions, state: 'btc_confirming', payout, confirmations: 1 },
+            { ...operation, transactions, state: 'btc_confirming', payout, confirmations: 2 },
+            { ...operation, transactions, state: 'completed', payout, confirmations: operation.requiredConfirmations }
+        ] satisfies (typeof operation)[];
+        f.service.list = async () => [];
+        f.service.execute = async () => {
+            t.mock.timers.enable({ apis: ['setTimeout'] });
+            return operation;
+        };
+        f.service.resume = async () => {
+            if (updates.length > 1) setImmediate(() => t.mock.timers.tick(config.pollIntervalMs));
+            return updates.shift()!;
+        };
+        const ui = new PromptUi(question => {
+            if (question.name === 'quoteId') return question.choices![0].value;
+            return { route: 'new', amount: '100', destination: DESTINATION, confirmed: true }[question.name];
+        });
+        await swapMenu(ui, f.service);
+        assert.equal(updates.length, 0);
+        assert.equal(ui.output.filter(line => line.startsWith('Swap ')).length, 1);
+        assert.equal(ui.output.filter(line => line.startsWith('deposit:')).length, 1);
+        assert.equal(ui.output.filter(line => line.includes(payout.explorer)).length, 1);
+        assert.deepEqual(ui.output.filter(line => line.startsWith('BTC confirmations:')),
+            [1, 2, operation.requiredConfirmations].map(count => `BTC confirmations: ${count}/${operation.requiredConfirmations}`));
+        assert.ok(ui.output.includes('✓ Deposit sent'));
+        assert.ok(ui.output.includes('✓ Deposit recognized'));
+        assert.ok(ui.output.includes('✓ Completed'));
+        assert.equal(ui.spinning, false);
+    } finally { t.mock.timers.reset(); await f.close(); }
+});
+
 test('tracking spinners cover read-only updates, and stop on completion, failure or Enter', async () => {
     const f = await fixture();
     try {
@@ -1109,7 +1150,8 @@ test('tracking spinners cover read-only updates, and stop on completion, failure
             await swapMenu(ui, f.service);
             assert.equal(ui.spinning, false);
             assert.equal(reads, 2);
-            assert.equal(ui.output.filter(line => line.startsWith('Swap ')).length, outcome === 'completed' ? 1 : 0, 'only changed swap data produces another summary');
+            assert.equal(ui.output.filter(line => line.startsWith(`Swap ${operation.requestId}`)).length, 1);
+            assert.equal(ui.output.includes('✓ Completed'), outcome === 'completed');
         }
     } finally { await f.close(); }
 });
