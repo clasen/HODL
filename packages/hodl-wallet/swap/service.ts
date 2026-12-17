@@ -40,11 +40,18 @@ async function loadPrices(): Promise<SwapPrices> {
 
 /** With a network, only swaps spending from it block; one that only receives there does not. */
 export async function assertNoActiveSwap(db: WalletStore, network?: string): Promise<void> {
+    await assertSwapsSettled(db, new SwapService(db), network);
+}
+
+async function assertSwapsSettled(db: WalletStore, service: SwapService, network?: string): Promise<void> {
     const operations = await db.entries('swapOperation') as Array<[string, SwapOperation]> || [];
     try {
-        const active = operations.find(([, operation]) => !terminalSwapStates.includes(operation.state) &&
-            (network === undefined || swapRoute(readSwapQuote(operation.quote).routeId).source.network.id === network));
-        if (active) throw new AgentError('SWAP_IN_PROGRESS', 'Finish or inspect the existing swap before another transfer.', 3, { requestId: active[0] });
+        for (const [requestId, operation] of operations) {
+            if (terminalSwapStates.includes(operation.state)) continue;
+            if (network !== undefined && swapRoute(readSwapQuote(operation.quote).routeId).source.network.id !== network) continue;
+            if (operation.id === requestId && terminalSwapStates.includes((await service.status(requestId)).state)) continue;
+            throw new AgentError('SWAP_IN_PROGRESS', 'Finish or inspect the existing swap before another transfer.', 3, { requestId });
+        }
     } finally { operations.forEach(([, operation]) => clearSensitiveData(operation)); }
 }
 
@@ -153,7 +160,7 @@ export class SwapService {
             if (previousQuoteId !== quoteId) throw new AgentError('IDEMPOTENCY_CONFLICT', 'Request ID is bound to another swap quote.', 3);
             return this.resume(requestId);
         }
-        await assertNoActiveSwap(this.db);
+        await assertSwapsSettled(this.db, this);
         const storedQuote = await this.db.get('swapQuote', quoteId);
         if (!storedQuote) throw new AgentError('INVALID_ARGUMENT', 'Swap quote not found.', 2);
         const quote = readSwapQuote(storedQuote);

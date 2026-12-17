@@ -10,6 +10,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import Persist from '../../persist.js';
 import { runAgentCli } from '../../agent-cli.js';
 import { WalletService } from '../../wallet-service.js';
+import { TransferService } from '../../transfer-service.js';
 import { assertNoActiveSwap, SwapService } from '../service.js';
 import { BscSwapChain } from '../chain.js';
 import { ChainflipSwapProvider, NearIntentsSwapProvider, ThorchainSwapProvider } from '../providers.js';
@@ -323,7 +324,82 @@ test('a swap whose quote lapses before its deposit fails on tracking and stops b
     } finally { await f.close(); }
 });
 
-test('active swaps block BSC sends and unresolved BSC sends block swaps', async () => {
+test('a BSC transfer rechecks a stale swap without signing or rebroadcasting its deposit', async t => {
+    const f = await fixture();
+    try {
+        const { quoteId } = (await f.service.quote('100')).quotes[0];
+        const started = await f.service.execute(quoteId, 'stale');
+        f.chain.confirm(started.transactions[0].hash);
+        f.provider.progress = { state: 'payout_pending', payoutHash: PAYOUT, payoutBaseUnits: '160000' };
+        f.chain.confirmations = config.bitcoinConfirmations - 1;
+        assert.equal((await f.service.status('stale')).state, 'btc_confirming');
+        const check = t.mock.method(ChainflipSwapProvider.prototype, 'status', f.provider.status.bind(f.provider));
+        t.mock.method(BscSwapChain.prototype, 'payoutPayment', f.chain.payoutPayment.bind(f.chain));
+        const network = new config.source.NetworkClass(config.source);
+        const transfers = new TransferService(f.db, config.source, network);
+        const send = { wallet: 'default', to: VAULT, asset: 'USDT', amount: '100', dryRun: false, requestId: 'send' };
+        const prepare = t.mock.method(network, 'prepareTransfer', async () => ({
+            from: SOURCE, to: VAULT, asset: 'USDT', amount: '100', amountBaseUnits: (100n * 10n ** 18n).toString(),
+            fee: { asset: 'BNB', amount: '0.0001', baseUnits: '100000000000000', decimals: 18, estimated: true },
+            transactionHash: REFUND, rawTransaction: 'signed-payment'
+        }));
+        const broadcast = t.mock.method(network, 'sendSignedTransaction', async () => ({}));
+        f.provider.failed = true;
+        await assert.rejects(transfers.send(send), { code: 'SWAP_IN_PROGRESS', details: { requestId: 'stale' } });
+        assert.equal(prepare.mock.callCount(), 0);
+        assert.equal(broadcast.mock.callCount(), 0);
+        f.provider.failed = false;
+        f.chain.confirmations = config.bitcoinConfirmations;
+        assert.equal((await transfers.send(send)).status, 'confirmed');
+        assert.equal(broadcast.mock.callCount(), 1);
+        assert.equal((await f.service.list())[0].state, 'completed');
+        await assertNoActiveSwap(f.db, 'bsc');
+        assert.equal(check.mock.callCount(), 2);
+        assert.equal(f.chain.signs, 1);
+        assert.equal(f.chain.broadcasts.length, 1);
+    } finally { await f.close(); }
+});
+
+test('swap execution rechecks a payout after its confirmations recover', async () => {
+    const f = await fixture();
+    try {
+        const { quoteId } = (await f.service.quote('100')).quotes[0];
+        const started = await f.service.execute(quoteId, 'first');
+        f.chain.confirm(started.transactions[0].hash);
+        f.provider.progress = { state: 'payout_pending', payoutHash: PAYOUT, payoutBaseUnits: '160000' };
+        f.chain.confirmations = config.bitcoinConfirmations;
+        assert.equal((await f.service.status('first')).state, 'completed');
+        f.chain.confirmations = 0;
+        assert.equal((await f.service.status('first')).state, 'btc_pending');
+        const next = (await f.service.quote('100')).quotes[0];
+        await assert.rejects(f.service.execute(next.quoteId, 'second'), { code: 'SWAP_IN_PROGRESS' });
+        f.chain.confirmations = config.bitcoinConfirmations;
+        assert.equal((await f.service.execute(next.quoteId, 'second')).state, 'deposit_pending');
+        assert.equal(f.chain.broadcasts.length, 2);
+    } finally { await f.close(); }
+});
+
+test('starting another swap refreshes an old deposit before deciding whether to block', async () => {
+    const f = await fixture();
+    try {
+        const { quoteId } = (await f.service.quote('100')).quotes[0];
+        const started = await f.service.execute(quoteId, 'old-deposit');
+        f.chain.confirm(started.transactions[0].hash);
+        f.provider.progress = { state: 'payout_pending', payoutHash: PAYOUT, payoutBaseUnits: '160000' };
+        f.chain.confirmations = config.bitcoinConfirmations;
+        const prompts: string[] = [];
+        const ui = new PromptUi(question => {
+            prompts.push(question.name);
+            return question.name === 'route' ? 'new' : '';
+        });
+        await swapMenu(ui, f.service);
+        assert.deepEqual(prompts, ['route', 'amount']);
+        assert.equal((await f.service.list())[0].state, 'completed');
+        assert.equal(f.chain.broadcasts.length, 1);
+    } finally { await f.close(); }
+});
+
+test('active swaps block BSC sends and unresolved BSC sends block swaps', async t => {
     const f = await fixture();
     try {
         const quoteId = (await f.service.quote('100')).quotes[0].quoteId;
@@ -333,6 +409,7 @@ test('active swaps block BSC sends and unresolved BSC sends block swaps', async 
         await assert.rejects(f.service.execute(quoteId, 'same-sender'), /existing BSC/);
         await f.db.set('sendRequest', 'unresolved', 'from', VAULT);
         await f.service.execute(quoteId, 'active');
+        t.mock.method(BscSwapChain.prototype, 'receipt', f.chain.receipt.bind(f.chain));
         await assert.rejects(assertNoActiveSwap(f.db), /existing swap/);
     } finally { await f.close(); }
 });
@@ -589,13 +666,14 @@ test('a mined revert does not claim a provider refund or retry with a new transa
     } finally { await f.close(); }
 });
 
-test('CLI swap sessions share the profile lock with sends and other swap sessions', async () => {
+test('CLI swap sessions share the profile lock with sends and other swap sessions', async t => {
     const f = await fixture();
     try {
         await f.db.dispose();
         const wallet = new WalletService({ rootDir: f.directory, swapOptions: f.options });
         const comparison = await wallet.swap('default', 'fixture-password', { action: 'quote', amount: '100' }) as Awaited<ReturnType<SwapService['quote']>>;
         await wallet.swap('default', 'fixture-password', { action: 'execute', quoteId: comparison.quotes[0].quoteId, requestId: 'shared-lock' });
+        t.mock.method(BscSwapChain.prototype, 'receipt', f.chain.receipt.bind(f.chain));
         await assert.rejects(wallet.send({ wallet: 'default', password: 'fixture-password', network: 'bsc', asset: 'USDT', amount: '1', to: VAULT, dryRun: false, requestId: 'blocked-send' }), /existing swap/);
         let release!: () => void;
         let started!: () => void;
@@ -955,7 +1033,7 @@ test('missing Bitcoin account is explained instead of silently hiding My account
 
 
 for (const first of ['btc', 'refund']) {
-    test(`streaming verifies both partial payments when ${first} arrives first, including restart and reorg`, async () => {
+    test(`streaming verifies both partial payments when ${first} arrives first, including restart and reorg`, async t => {
         const f = await fixture('thorchain');
         try {
             f.provider.streaming = true;
@@ -974,6 +1052,9 @@ for (const first of ['btc', 'refund']) {
             f.provider.progress = { state: 'payout_pending', settlementComplete: false, ...(first === 'btc' ? payout : refund) };
             const waiting = await f.service.status(operation.requestId);
             assert.equal(waiting.state, 'payout_pending');
+            t.mock.method(ThorchainSwapProvider.prototype, 'status', f.provider.status.bind(f.provider));
+            t.mock.method(BscSwapChain.prototype, 'payoutPayment', f.chain.payoutPayment.bind(f.chain));
+            t.mock.method(BscSwapChain.prototype, 'refundPayment', f.chain.refundPayment.bind(f.chain));
             await assert.rejects(assertNoActiveSwap(f.db), /existing swap/);
             const resumed = new SwapService(f.db, f.options);
             f.provider.progress = { state: 'payout_pending', settlementComplete: true, ...payout, ...refund };

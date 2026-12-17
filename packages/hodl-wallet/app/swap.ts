@@ -54,7 +54,8 @@ export async function swapMenu(ui: Ui, service: SwapPort): Promise<void> {
 async function startSwap(ui: Ui, service: SwapPort): Promise<void> {
     const { source, destination } = service.route;
     try {
-        const existing = (await withSpinner(ui, 'Checking existing swaps…', () => service.list())).find(swap => !terminalSwapStates.includes(swap.state));
+        const { swaps } = await withSpinner(ui, 'Checking existing swaps…', () => refreshPendingSwaps(service));
+        const existing = swaps.find(swap => !terminalSwapStates.includes(swap.state));
         if (existing) {
             ui.print(`An unfinished swap already exists: ${existing.requestId}. Open Track Swaps to check its status.`);
             return;
@@ -150,19 +151,20 @@ async function startSwap(ui: Ui, service: SwapPort): Promise<void> {
     } catch (error) { report(ui, error, 'Swap could not be started.'); }
 }
 
+async function refreshPendingSwaps(service: SwapPort) {
+    const swaps = await service.list();
+    const refreshed = new Set<string>();
+    for (const [i, swap] of swaps.entries()) {
+        if (terminalSwapStates.includes(swap.state)) continue;
+        swaps[i] = await service.status(swap.requestId);
+        refreshed.add(swap.requestId);
+    }
+    return { swaps, refreshed };
+}
+
 async function trackSwaps(ui: Ui, service: SwapPort): Promise<void> {
     try {
-        const refreshed = new Set<string>();
-        const swaps = await withSpinner(ui, 'Updating swap statuses…', async () => {
-            const entries = await service.list();
-            for (let i = 0; i < entries.length; i++) {
-                if (!terminalSwapStates.includes(entries[i].state)) {
-                    entries[i] = await service.status(entries[i].requestId);
-                    refreshed.add(entries[i].requestId);
-                }
-            }
-            return entries;
-        });
+        const { swaps, refreshed } = await withSpinner(ui, 'Updating swap statuses…', () => refreshPendingSwaps(service));
         if (!swaps.length) { ui.print('No swaps recorded.'); return; }
         const requestId = await ui.select({
             message: 'Select a swap:',
