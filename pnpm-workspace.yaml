@@ -2,6 +2,10 @@ packages:
   - 'packages/*'
   - 'apps/*'
 
+minimumReleaseAgeExclude:
+  - deepbase-json@4.1.3
+  - deepbase@4.1.3
+
 overrides:
   node-fetch@2.x>whatwg-url: 14.2.0
   tmp: 0.2.7

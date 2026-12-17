@@ -176,8 +176,8 @@ importers:
         specifier: 0.6.5
         version: 0.6.5
       deepbase:
-        specifier: 3.12.0
-        version: 3.12.0
+        specifier: 4.1.3
+        version: 4.1.3
       ecpair:
         specifier: 3.0.2
         version: 3.0.2(typescript@5.9.2)
@@ -601,13 +601,13 @@ packages:
     resolution: {integrity: sha512-ouuZd4/dm2Sw5Gmqy6bGyNNNe1qt9RpmxveLSO7KcgsTnU7RXfsw+/bukWGo1abgBiMAic068rclZsO4IWmmxQ==}
     engines: {node: '>= 12'}
 
-  deepbase-json@3.12.0:
-    resolution: {integrity: sha512-8VTmf41zenW5ms40Fau7pxvrsOaSjC3eFBuHtgWPAbJXZ6OU13aY7LCG1fcqAuyRVPvF/rtFuzHyK3HDP5V5VQ==}
+  deepbase-json@4.1.3:
+    resolution: {integrity: sha512-I7NboUZR6W08l5lq8R+BTBWN4mewgVoFNfcFgcLqSWFWbEx1Sd1KYm6FVWcrxrFzBZvBlH1LO0KtfQCBWCE5uw==}
     peerDependencies:
-      deepbase: ^3.12.0
+      deepbase: ^4.1.3
 
-  deepbase@3.12.0:
-    resolution: {integrity: sha512-KfskfmJPcf+NlnzfU4hZAHxpaa7syFLTwEG/LI2pNXx6IB6XVGIxYzQMTqoAihDf+YQqTTCMakkbDhWApMeX/w==}
+  deepbase@4.1.3:
+    resolution: {integrity: sha512-lWLFGUtV54Q5/mto5NsyId/cTWiLbMI6K4O/opEh24UGuTzxBD8WQb+XiKBEL6p75o21bA82iccv9ZRMaaYNQg==}
 
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
@@ -1326,15 +1326,15 @@ snapshots:
 
   cli-width@4.1.0: {}
 
-  deepbase-json@3.12.0(deepbase@3.12.0):
+  deepbase-json@4.1.3(deepbase@4.1.3):
     dependencies:
-      deepbase: 3.12.0
+      deepbase: 4.1.3
       proper-lockfile: 4.1.2
       steno: 0.4.4
 
-  deepbase@3.12.0:
+  deepbase@4.1.3:
     dependencies:
-      deepbase-json: 3.12.0(deepbase@3.12.0)
+      deepbase-json: 4.1.3(deepbase@4.1.3)
       nanoid: 5.1.16
 
   detect-libc@2.1.2: {}
