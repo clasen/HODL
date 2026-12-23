@@ -1,6 +1,6 @@
 {
     "name": "hodl-wallet",
-    "version": "2.3.5",
+    "version": "2.3.6",
     "description": "\ud83e\uddca HODL Wallet - Fast CLI crypto wallet!",
     "author": "Martin Clasen",
     "repository": {
@@ -107,5 +107,5 @@
         "tmp": "0.2.7"
     },
     "type": "module",
-    "packageManager": "pnpm@12.3.4"
+    "packageManager": "pnpm@12.10.0"
 }

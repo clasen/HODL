@@ -2,7 +2,7 @@
     "name": "hodl-monorepo",
     "private": true,
     "type": "module",
-    "packageManager": "pnpm@12.3.4",
+    "packageManager": "pnpm@12.10.0",
     "scripts": {
         "build": "pnpm --filter hodl-wallet run build",
         "start": "pnpm --filter hodl-wallet run start",
