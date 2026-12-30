@@ -43,7 +43,7 @@
     "scripts": {
         "build": "tsc -p tsconfig.build.json && chmod +x dist/index.js && cp ../../README.md README.md",
         "start": "pnpm run build && node ./dist/index.js",
-        "typecheck": "tsc --noEmit",
+        "typecheck": "bun check --no-script",
         "test": "pnpm run build && node ./dist/test/test-all.js",
         "test:network": "pnpm run build && node ./dist/test/test.js",
         "test:integration": "pnpm run build && node ./dist/test/test-integration.js",
